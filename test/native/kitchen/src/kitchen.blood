@@ -74,3 +74,13 @@ pub fn parse(text: str) -> Result<u64, str> {
 /// Divides without checking, so zero traps.
 @derive(nif.Nif) pub fn unchecked_divide(a: u64, b: u64) -> u64 { a / b }
 @derive(nif.Nif) pub fn at(xs: Vec<u8>, i: u64) -> u8 { xs[i] }
+
+/// Not a tail call, so every level needs stack.
+priv fn down(n: u64, move acc: u64) -> u64 {
+    if n == 0 { return acc }
+    let below = down(n - 1, move (acc % 1000003) * 31 + n)
+    below ^ (n * 7)
+}
+@derive(nif.Nif) pub fn deep(n: u64) -> u64 { down(n, move 1) }
+/// The budget runs out, and traps, long before the stack does.
+@derive(nif.Nif) @budget(max_steps: 20000) pub fn deep_guarded(n: u64) -> u64 { down(n, move 1) }

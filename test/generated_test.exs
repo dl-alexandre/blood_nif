@@ -223,6 +223,25 @@ defmodule BloodNif.GeneratedTest do
     end
   end
 
+  test "a step budget turns runaway recursion into a trap" do
+    assert K.deep_guarded(100) == K.deep(100)
+
+    for n <- [100_000, 1_000_000_000] do
+      error = assert_raise ErlangError, fn -> K.deep_guarded(n) end
+      assert {:blood_trap, _, message} = error.original
+      assert List.to_string(message) =~ "step_budget_exceeded"
+    end
+  end
+
+  @tag :new_vm
+  test "+sssdcpu gives recursion more stack" do
+    ebin = Application.app_dir(:blood_nif, "ebin")
+    # About fifty times deeper than the default stack allows.
+    code = "IO.write(BloodNif.Kitchen.deep(500_000) > 0)"
+    args = ["--erl", "+S 2:2 +sssdcpu 8192", "-pa", ebin, "-e", code]
+    assert {"true", 0} = System.cmd("elixir", args, env: [{"ERL_FLAGS", nil}])
+  end
+
   test "the library exports only its entry point" do
     [library] =
       Path.wildcard(Application.app_dir(:blood_nif, "priv/native/kitchen-*.so"))
