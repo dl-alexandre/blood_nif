@@ -1,1 +1,1 @@
-Package { name: "hello", ffi: Ffi { symbols: ["count_byte"] } }
+Package { name: "hello", ffi: Ffi { symbols: ["count_byte", "divide"] } }
