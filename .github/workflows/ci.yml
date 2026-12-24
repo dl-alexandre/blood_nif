@@ -1,0 +1,94 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  MIX_ENV: test
+
+jobs:
+  test:
+    name: ${{ matrix.os }}, Elixir ${{ matrix.elixir }}, OTP ${{ matrix.otp }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, elixir: "1.16", otp: "26" }
+          - { os: ubuntu-24.04, elixir: "1.18", otp: "27" }
+          - { os: ubuntu-24.04, elixir: "1.20", otp: "29" }
+          - { os: ubuntu-24.04-arm, elixir: "1.20", otp: "28" }
+          - { os: macos-15, elixir: "1.20", otp: "28" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
+        with:
+          elixir-version: ${{ matrix.elixir }}
+          otp-version: ${{ matrix.otp }}
+      - name: Install Blood
+        run: |
+          sh ci/install-blood.sh "$RUNNER_TEMP/blood"
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+      - run: mix compile --warnings-as-errors
+      - run: mix test
+      - run: sh ci/strict-c.sh
+      - run: sh test/smoke/smoke.sh
+      - run: sh test/consumer.sh
+
+  sanitize:
+    name: ASan on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
+        with: { elixir-version: "1.20", otp-version: "28" }
+      - name: Install Blood
+        run: |
+          sh ci/install-blood.sh "$RUNNER_TEMP/blood"
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+      - run: sh test/asan/asan.sh
+      - if: runner.os == 'Linux'
+        run: sh test/asan/leaks.sh
+
+  musl:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: docker run --rm -e MIX_ENV -v "$PWD:/src" -w /src alpine:3.25 sh ci/alpine.sh
+
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env: { MIX_ENV: dev }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
+        with: { elixir-version: "1.20", otp-version: "28" }
+      - run: mix format --check-formatted
+      - run: mix deps.get --check-locked
+      - run: "! mix docs 2>&1 | tee /dev/stderr | grep -i warning"
