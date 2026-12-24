@@ -79,14 +79,60 @@ name and a self-signed certificate are refused. The suite covers `file://`.
 A demo project compiles against the library as a path dependency, rebuilds when
 a file is added and runs from a release without blood_nif.
 
+## Phase 5: release preparation
+
+| Finding | Outcome |
+|---|---|
+| No generated NIF compiled on Linux: Blood's header included system headers before `_GNU_SOURCE` was defined, which hid `dladdr`. | Fixed. The first real Linux build found it. |
+| The result callback `bnif_emit` was exported on Linux. | Fixed: hidden. A test reads the symbol table. |
+| The packaging test failed on Linux, because it never set `BLOOD_CPU`. | Fixed, and the guard is now tested. |
+| A poisoned resource kept its slot. About 65,000 traps used up the table until the VM stopped. | Fixed: the slot is freed on the trapping thread. Tested with 70,000 poisoned values, all still referenced. |
+| An untested Blood version only printed a warning. | It stops the build unless `BLOOD_NIF_UNTESTED_BLOOD=1`. |
+| The version was asked for in the project directory, not where the build runs. | Fixed. |
+| Elixir 1.16 and 1.17 were claimed and never run. | The requirement is now 1.18. |
+
+### Memory instrumentation
+
+- The generated, hand-written shim and resource tests pass under
+  AddressSanitizer on macOS arm64 and Linux arm64, with Blood code, Blood
+  runtime and generated C instrumented. A deliberate overflow is caught first.
+- LeakSanitizer on Linux arm64: 200 rounds of calls, failures, rejected
+  arguments and resources leaked 0 bytes from our libraries. A leak planted in
+  the generated C was reported.
+- 200 rounds with two traps each leaked 3.8 MB, about what the trapped calls
+  owned.
+- ASan's DWARF unwinder (`fast_unwind_on_malloc=0`) kills the VM on arm64 Linux:
+  a pointer authentication failure inside `libgcc_s`. The scripts use the default
+  unwinder.
+- Not covered: ThreadSanitizer, and the build and packaging tests under ASan.
+
+### Stack overflow
+
+A NIF cannot catch it, so the README gives three ways to avoid it. The step
+budget and `+sssdcpu 8192` are both tested.
+
+### What ran where
+
+| Where | What |
+|---|---|
+| macOS arm64, OTP 28 | Full suite, ASan, smoke script, package consumer |
+| macOS arm64, OTP 27 and 29 | Full suite |
+| Linux arm64, Debian 13, OTP 27, clang 19 | Full suite, ASan, leaks, smoke script, demo release |
+| Linux arm64, Alpine 3.25, OTP 28, clang 23 | Full suite, with Blood under `gcompat` |
+| Linux x86-64, Debian 13, OTP 27 | Full suite, under `qemu-user`. Three tests that compile needed more than the 60 second limit there and passed without it |
+| Local Hex registry on localhost | The demo resolved, compiled and passed with `blood_nif` as a Hex dependency |
+| `.github/workflows` | **Never run.** Only checked as YAML, and the scripts they call were run by hand |
+
+The Linux runs used a temporary virtual machine without a network.
+
 ## Open before a release
 
-1. Run the suite on Linux x86-64 and arm64, with glibc and musl.
-2. Run under AddressSanitizer or Valgrind. So far there are random-term tests,
-   static analysis and resident-memory checks only.
-3. Decide how to follow Blood versions. An untested version only prints a
-   warning, and the `bind.Pack` format could change under it.
-4. A poisoned resource keeps its slot, and a trap can leak.
-5. Set up CI and choose where the source is hosted. `mix.exs` has no source URL.
-6. Stack overflow in Blood kills the VM with SIGBUS, confirmed by hand. Scheduler
-   stacks are small, and nothing here can catch it.
+1. Choose where the source is hosted, set `source_url`, and let CI pass there.
+   x86-64 has only run under emulation, and Alpine x86-64 not at all.
+2. Set the version and changelog entry, and update the README's install
+   section. `ci/release-gate.sh` lists what is missing.
+3. Publish by hand with `mix hex.publish`. No workflow does it.
+
+Limits that need a change in Blood: stack overflow kills the VM, a trap leaks
+what the call owned, a library holds 65,536 live resources, and the packed
+format has no version of its own.

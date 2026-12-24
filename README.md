@@ -5,9 +5,19 @@ Write NIFs in [Blood](https://blood-lang.org/) and call them from Elixir.
 **Experimental.** Blood is pre-alpha and promises no compatibility before 1.0.
 A NIF shares memory with the VM, so a faulty one can crash every process in it.
 
-Tested with Blood 0.0.22, Elixir 1.20.0, OTP 28 and Apple clang 21 on Apple
-silicon. Linux is supported in the build but has not been run. You need Blood
-and clang on `PATH`, and an OTP installation with `erl_nif.h`.
+You need Blood 0.0.22 and clang on `PATH`, and an OTP installation with
+`erl_nif.h`. Any other Blood version stops the build, because the format shared
+with it may have changed. Set `BLOOD_NIF_UNTESTED_BLOOD=1` to try one anyway,
+and run your tests.
+
+| Platform | The test suite has run on |
+|---|---|
+| macOS arm64 | OTP 27, 28 and 29, Elixir 1.19 and 1.20 |
+| Linux arm64, glibc | Debian 13, OTP 27, Elixir 1.18 |
+| Linux arm64, musl | Alpine 3.25, OTP 28, Elixir 1.20. Blood needs `gcompat` there |
+| Linux x86-64, glibc | Debian 13 under emulation only, OTP 27, Elixir 1.18 |
+
+Windows is not supported.
 
 ## Quick start
 
@@ -102,7 +112,26 @@ services, stops the build with the function and parameter named.
   leak. Treat a trap as a bug.
 - A NaN or infinite result raises `{:blood_nif, :non_finite_float}`.
 
-Stack overflow is not a trap. Unbounded recursion in Blood kills the VM.
+### Deep recursion
+
+**Stack overflow is not a trap: it kills the VM.** Scheduler stacks are small. A
+simple recursive function crashed somewhere between 2,000 and 10,000 levels on
+Linux arm64, and between 10,000 and 20,000 on macOS. If the depth depends on
+input, do one of these:
+
+- Use a loop with your own `Vec` as the stack.
+- Give the function a budget. It then traps, which the VM survives:
+
+  ```blood
+  @derive(nif.Nif) @budget(max_steps: 20000)
+  pub fn walk(nodes: [u32], start: u64) -> u64 { ... }
+  ```
+
+  A step is not a call, so test that the limit traps before the stack runs out.
+- Start the VM with `+sssdcpu 8192` (and `+sssdio 8192` for `nif.NifIo`), the
+  largest stack it allows. The same function then passed a million levels. This
+  moves the limit and does not remove it. It does not
+  apply to `nif.NifFast`.
 
 ## Resources
 
@@ -118,7 +147,8 @@ Calls on one value run one at a time. The value is freed when the last
 reference is collected. Return a resource on its own, not inside another type.
 
 - A trap while a value is borrowed poisons it: later calls raise
-  `{:blood_nif, :poisoned_resource}`.
+  `{:blood_nif, :poisoned_resource}`. Its slot is freed, but the memory it
+  owned leaks.
 - After a hot upgrade to a changed library, old references raise
   `{:blood_nif, :stale_resource}`.
 - A library holds at most 65,536 live values. The next raises
@@ -147,7 +177,8 @@ checksum stops the build. A platform you did not publish builds from source,
 as do versions ending in `-dev`.
 
 Libraries target macOS 15.0 unless `MACOSX_DEPLOYMENT_TARGET` says otherwise.
-On Linux set `BLOOD_CPU=generic`, and build on the oldest glibc you support.
+On Linux set `BLOOD_CPU=generic`, and build on the oldest glibc you support:
+libraries built on Debian 13 need glibc 2.34.
 
 ## Writing the C yourself
 
@@ -159,7 +190,14 @@ You register the functions and write the Elixir stubs. See `test/native/hello`.
 ```sh
 mix test
 sh test/smoke/smoke.sh   # the hand-written shim from plain Erlang
+sh test/asan/asan.sh     # the suite under AddressSanitizer
+sh test/asan/leaks.sh    # leaks, on Linux, after asan.sh
+sh test/consumer.sh      # the Hex package in a new project
+sh ci/release-gate.sh    # what still blocks a release
 ```
+
+`BLOOD_NIF_SANITIZE=address` builds your own NIF for AddressSanitizer. See
+`test/asan/asan.sh` for how to start the VM with it.
 
 [DESIGN.md](DESIGN.md) explains how it works, and `REVIEW.md` in the repository
 lists what was reviewed and what is still open.

@@ -10,7 +10,7 @@ defmodule BloodNif.MixProject do
     [
       app: :blood_nif,
       version: @version,
-      elixir: "~> 1.16",
+      elixir: "~> 1.18",
       elixirc_paths: if(Mix.env() == :test, do: ["lib", "test/support"], else: ["lib"]),
       test_ignore_filters: [~r"^test/(asan|support)/"],
       description: "Experimental Blood native functions for the BEAM",

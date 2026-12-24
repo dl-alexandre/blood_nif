@@ -45,11 +45,36 @@ carry a hash of everything that shaped them.
 A resource holds a slot handle, the image that owns it and that image's
 destructor. The handle table checks type and generation on every use.
 
+Blood boxes the value as a vector of one. When a trap interrupts a borrow, Blood
+never gets the vector back and leaves the slot claimed by that thread. The
+adapter then calls `bnif_retire_*` on the same thread, still under the lock. It
+puts an empty vector in the slot and drops it, which frees the slot.
+
+## Compiler versions
+
+Three things tie blood_nif to a Blood release: the facts a derive can see, the
+`bind.Pack` format and the `std.hot` box API. The C compiler catches changes to
+the exported functions, and decoding is bounds checked, but a changed format
+could still decode to a wrong value. That is why an untested version is refused.
+To accept a new one, run the whole suite and the sanitizer scripts with it, then
+add it to `@tested_blood` and to `ci/install-blood.sh`.
+
+A prebuilt library contains its Blood runtime, so its users are not affected.
+
+## Memory checking
+
+`BLOOD_NIF_SANITIZE=address` instruments the user's Blood code, the Blood
+runtime and the generated C, and makes the C call `malloc` directly. The VM's
+own allocators hide errors, so `asan.sh` turns them off. The scripts first check
+that they can see a deliberate overflow, and that a trap shows up as a leak.
+
 ## Not done
 
-- Run on Linux. Cross-built x86-64 and arm64 archives contain only relocations
-  valid in a shared object, but they have not been linked or loaded.
 - Windows.
+- Surviving a stack overflow. Blood emits no depth check, and recovering would
+  need a signal handler for the whole VM, which a NIF must not install.
+- Freeing what a trapped call owned. Blood leaves by `longjmp`, past its
+  destructors.
 - Services: functions with `needs` are refused.
 - Resources inside other types, and binaries that borrow from a resource.
 - Rescheduling long work with `enif_schedule_nif`, and sending messages from
