@@ -249,12 +249,11 @@ defmodule BloodNif.GeneratedTest do
     args = if match?({_, :darwin}, :os.type()), do: ~w(-gU), else: ~w(-D --defined-only)
     {symbols, 0} = System.cmd("nm", args ++ [library])
 
-    assert for(
-             line <- String.split(symbols, "\n", trim: true),
-             do: line |> String.split() |> List.last()
-           ) in [
-             ["_nif_init"],
-             ["nif_init"]
-           ]
+    names =
+      for line <- String.split(symbols, "\n", trim: true),
+          do: line |> String.split() |> List.last()
+
+    # musl's startup files add _init and _fini to every shared object.
+    assert (names -- ["_init", "_fini"]) in [["_nif_init"], ["nif_init"]]
   end
 end
