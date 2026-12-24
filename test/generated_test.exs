@@ -166,4 +166,60 @@ defmodule BloodNif.GeneratedTest do
     assert spec.(:check, 1) =~ ":divide_by_zero"
     assert spec.(:half, 1) == "half(non_neg_integer() | nil) :: non_neg_integer() | nil"
   end
+
+  test "random terms never do worse than raise" do
+    :rand.seed(:exsss, {1, 2, 3})
+    functions = for {name, arity} <- K.__info__(:functions), arity > 0, do: {name, arity}
+
+    for _ <- 1..200, {name, arity} <- functions do
+      args = for _ <- 1..arity, do: junk(4)
+
+      try do
+        apply(K, name, args)
+      rescue
+        e in [ArgumentError, ErlangError] -> e
+      end
+    end
+  end
+
+  test "random scenes round trip" do
+    :rand.seed(:exsss, {4, 5, 6})
+
+    for _ <- 1..500 do
+      scene = %{
+        name: text(),
+        origin: %{x: :rand.uniform(1000) - 500, y: :rand.uniform(1 <<< 31) - 1},
+        shapes: some(fn -> shape() end),
+        notes: Map.new(some(fn -> {text(), text()} end)),
+        blob: :rand.bytes(:rand.uniform(400) - 1)
+      }
+
+      assert K.shift(scene, 0) == scene
+    end
+  end
+
+  defp some(fun), do: for(_ <- 1..(:rand.uniform(40) - 1)//1, do: fun.())
+  defp text, do: List.to_string(some(fn -> Enum.random(~c"aé\0漢 z😀") end))
+
+  defp shape do
+    Enum.random([
+      :dot,
+      {:circle, %{radius: :rand.normal()}},
+      {:rect, :rand.uniform(1 <<< 32) - 1, 0},
+      {:tinted, Enum.random([:red, :deep_blue])}
+    ])
+  end
+
+  defp junk(0), do: Enum.random([nil, 0, -1, 1.5, "é", <<255>>, <<1::3>>, :dot, 1 <<< 70, self()])
+
+  defp junk(depth) do
+    case :rand.uniform(6) do
+      1 -> for _ <- 1..3, do: junk(depth - 1)
+      2 -> List.to_tuple(for _ <- 0..:rand.uniform(3), do: junk(depth - 1))
+      3 -> [junk(depth - 1) | junk(depth - 1)]
+      4 -> Map.new(~w(name origin shapes notes blob x y)a, &{&1, junk(depth - 1)})
+      5 -> Map.new(1..3, fn _ -> {junk(0), junk(depth - 1)} end)
+      6 -> junk(0)
+    end
+  end
 end

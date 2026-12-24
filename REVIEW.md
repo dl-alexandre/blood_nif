@@ -62,3 +62,31 @@ traps and rejected arguments.
 
 Open: each image holds at most 65,536 live values, and a poisoned value keeps
 its slot until the VM stops.
+
+## Phase 4: distribution
+
+| Finding | Outcome |
+|---|---|
+| Clang stamped the build machine's macOS version (27.2) on the library, though Blood targets 15.0. | Fixed: 15.0 unless `MACOSX_DEPLOYMENT_TARGET` is set. |
+| Blood targets AVX2 on x86-64 and armv8.2 on Linux arm64, so a prebuilt library could crash on older processors. | Packaging on Linux requires an explicit `BLOOD_CPU`. |
+| `-Werror` would break user builds on a newer clang. | Only ABI mismatches are errors. Generated C is checked separately with `-Wall -Wextra -Werror` and the clang analyzer. |
+| Evaluating a checksum file would run code. | It is read as Erlang terms. |
+| A mismatched download must not fall back to a build. | It stops the build. Tested with a tampered file. |
+
+HTTPS downloads were checked by hand: a good host succeeds, a 404, a wrong host
+name and a self-signed certificate are refused. The suite covers `file://`.
+
+A demo project compiles against the library as a path dependency, rebuilds when
+a file is added and runs from a release without blood_nif.
+
+## Open before a release
+
+1. Run the suite on Linux x86-64 and arm64, with glibc and musl.
+2. Run under AddressSanitizer or Valgrind. So far there are random-term tests,
+   static analysis and resident-memory checks only.
+3. Decide how to follow Blood versions. An untested version only prints a
+   warning, and the `bind.Pack` format could change under it.
+4. A poisoned resource keeps its slot, and a trap can leak.
+5. Set up CI and choose where the source is hosted. `mix.exs` has no source URL.
+6. Stack overflow in Blood kills the VM with SIGBUS, confirmed by hand. Scheduler
+   stacks are small, and nothing here can catch it.
