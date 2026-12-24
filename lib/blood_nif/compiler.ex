@@ -12,7 +12,34 @@ defmodule BloodNif.Compiler do
 
   @tested_blood ["0.0.22"]
 
-  @doc "Builds `config` unless an identical build is in place. Returns the library name and stubs."
+  # Mismatches against Blood's header are errors. Other warnings are not, since a newer
+  # clang may add some and break a user's build.
+  @cflags ~w(-O2 -fPIC -Wall -Wextra -Werror=implicit-function-declaration
+             -Werror=incompatible-pointer-types -Werror=int-conversion)
+
+  @doc """
+  Puts the library for `config` in place, prebuilt or built here unless an identical
+  build already is. Returns its name, its stubs and the stamp to compare with later.
+  """
+  def ensure!(%{precompiled: nil} = config) do
+    {library, stubs} = build!(config)
+    {library, stubs, stamp(config)}
+  end
+
+  def ensure!(%{precompiled: settings} = config) do
+    case BloodNif.Precompiled.install!(settings, config.out) do
+      {library, stubs} ->
+        {library, stubs, {:precompiled, library}}
+
+      :unavailable ->
+        Mix.shell().info(
+          "No prebuilt #{config.crate} for #{BloodNif.Precompiled.target()}, building from source"
+        )
+
+        ensure!(%{config | precompiled: nil})
+    end
+  end
+
   def build!(config) do
     stamp = stamp(config)
     library = library(config, stamp)
@@ -39,6 +66,11 @@ defmodule BloodNif.Compiler do
     do: "#{config.crate}-#{stamp |> binary_part(0, 8) |> Base.encode16(case: :lower)}"
 
   @doc "Whether the build recorded as `stamp` is gone or no longer matches its sources."
+  def stale?(config, {:precompiled, library}),
+    do:
+      BloodNif.Precompiled.build_forced?() or
+        not File.exists?(Path.join(config.out, library <> ".so"))
+
   def stale?(config, stamp) do
     stamp(config) != stamp or
       not File.exists?(Path.join(config.out, library(config, stamp) <> ".so"))
@@ -85,7 +117,8 @@ defmodule BloodNif.Compiler do
         config.module,
         config.shim,
         :erlang.system_info(:version),
-        System.get_env("BLOOD_CPU")
+        System.get_env("BLOOD_CPU"),
+        macos_version()
       })
     )
   end
@@ -220,7 +253,8 @@ defmodule BloodNif.Compiler do
 
     run!(
       "clang",
-      ~w(-O2 -fPIC -Wall -Wextra -Werror) ++
+      @cflags ++
+        macos_flags() ++
         ["-I", erl_include(), "-I", config.stage, source, archive] ++ link_flags() ++ ["-o", lib],
       config.stage
     )
@@ -234,6 +268,16 @@ defmodule BloodNif.Compiler do
       {:unix, :linux} -> ~w(-shared -Wl,--exclude-libs,ALL -Wl,-Bsymbolic -pthread -ldl -lm)
       other -> Mix.raise("blood_nif does not support #{inspect(other)}")
     end
+  end
+
+  # Blood builds its objects for macOS 15.0. Clang would otherwise stamp this machine's
+  # version on the library, which older systems refuse to load.
+  defp macos_version, do: System.get_env("MACOSX_DEPLOYMENT_TARGET") || "15.0"
+
+  defp macos_flags do
+    if :os.type() == {:unix, :darwin},
+      do: ["-mmacosx-version-min=#{macos_version()}"],
+      else: []
   end
 
   defp erl_include do

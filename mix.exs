@@ -1,6 +1,9 @@
 defmodule BloodNif.MixProject do
   use Mix.Project
 
+  # Only used while compiling a project that downloads a prebuilt NIF.
+  def application, do: [extra_applications: [:crypto, :inets, :public_key, :ssl]]
+
   def project do
     [
       app: :blood_nif,

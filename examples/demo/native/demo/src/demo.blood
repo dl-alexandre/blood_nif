@@ -1,0 +1,16 @@
+namespace demo
+
+pub enum StatsError { Empty }
+
+@derive(bind.Pack)
+pub struct Summary { count: u64, mean: f64, max: f64 }
+
+/// Summarises a list of numbers.
+@derive(nif.Nif)
+pub fn summary(xs: [f64]) -> Summary fails { StatsError } {
+    if xs.len() == 0 { fail StatsError.Empty }
+    let total: f64 = 0.0
+    let max: f64 = xs[0]
+    for x in xs { total += x; if x > max { max = x } }
+    Summary { count: xs.len(), mean: total / xs.len().to_f64(), max }
+}

@@ -17,20 +17,39 @@ defmodule BloodNif do
     * `:shim` - a hand-written C file inside the package that registers the NIFs
       itself. Nothing is generated and you write the stubs.
 
+    * `:precompiled` - `[version: "1.2.3", base_url: "https://..."]` downloads the
+      library for this machine and checks it against the checksum file in your
+      package. A machine without a prebuilt library, a `-dev` version, or
+      `BLOOD_NIF_BUILD=1` builds from source. See `mix blood_nif.package`.
+
   Use each crate from one module only: the library names the module it belongs to.
   """
 
   defmacro __using__(opts) do
     quote bind_quoted: [opts: opts] do
       blood_nif_config = BloodNif.__config__(__MODULE__, opts)
-      {blood_nif_library, blood_nif_stubs} = BloodNif.Compiler.build!(blood_nif_config)
+
+      {blood_nif_library, blood_nif_stubs, blood_nif_stamp} =
+        BloodNif.Compiler.ensure!(blood_nif_config)
+
+      if blood_nif_config.precompiled,
+        do: @external_resource(blood_nif_config.precompiled.checksum_file)
 
       # Without on_load, so Mix can ask it about staleness without loading the NIF.
       defmodule BloodNifBuild do
         @moduledoc false
         @config blood_nif_config
-        @stamp BloodNif.Compiler.stamp(blood_nif_config)
+        @stamp blood_nif_stamp
+        @info %{
+          crate: blood_nif_config.crate,
+          version: blood_nif_config.version,
+          out: blood_nif_config.out,
+          library: blood_nif_library,
+          stubs: blood_nif_stubs,
+          source: not match?({:precompiled, _}, blood_nif_stamp)
+        }
         def __mix_recompile__?, do: BloodNif.Compiler.stale?(@config, @stamp)
+        def info, do: @info
       end
 
       for {name, params, types, result, doc} <- blood_nif_stubs do
@@ -56,7 +75,7 @@ defmodule BloodNif do
 
   @doc false
   def __config__(module, opts) do
-    opts = Keyword.validate!(opts, [:otp_app, :crate, :path, :shim])
+    opts = Keyword.validate!(opts, [:otp_app, :crate, :path, :shim, :precompiled])
     app = Keyword.fetch!(opts, :otp_app)
     crate = Keyword.fetch!(opts, :crate)
 
@@ -68,6 +87,8 @@ defmodule BloodNif do
       crate: crate,
       path: Path.expand(opts[:path] || "native/#{crate}"),
       shim: opts[:shim],
+      version: opts[:precompiled][:version],
+      precompiled: BloodNif.Precompiled.settings(opts, crate, Atom.to_string(module)),
       stage: Path.expand(Path.join([Mix.Project.build_path(), "blood_nif", "#{app}", crate])),
       out: Path.expand(Path.join([Mix.Project.build_path(), "lib", "#{app}", "priv/native"]))
     }
