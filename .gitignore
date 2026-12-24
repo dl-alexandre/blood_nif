@@ -1,0 +1,9 @@
+/_build/
+/deps/
+.blood/
+*.beam
+*.so
+*.a
+*.dylib
+hello.h
+erl_crash.dump

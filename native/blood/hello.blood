@@ -1,0 +1,10 @@
+@export("count_byte")
+pub fn count_byte(data: [u8], b: u8) -> u64 {
+    let count: u64 = 0
+    for i in 0..data.len() {
+        if data[i] == b {
+            count += 1
+        }
+    }
+    count
+}
