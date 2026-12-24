@@ -1,9 +1,6 @@
 /* blood_nif runtime: converts terms to and from Blood's bind.Pack encoding.
    Included once by the generated C file, which supplies the tables. Every read is
    bounds checked, so a codec mismatch raises instead of touching foreign memory. */
-#ifndef _GNU_SOURCE
-#define _GNU_SOURCE
-#endif
 #include <dlfcn.h>
 #include <erl_nif.h>
 #include <math.h>
@@ -464,6 +461,7 @@ typedef struct bnif_fn {
 
 /* Blood calls this with the packed result while its buffer is still alive, so
    nothing has to be handed across and freed later. */
+__attribute__((visibility("hidden")))
 void bnif_emit(uint64_t handle, uint32_t status, const uint8_t *data, size_t len) {
     bnif_ctx *ctx = (bnif_ctx *)(uintptr_t)handle;
     const bnif_fn *fn = ctx->fn;

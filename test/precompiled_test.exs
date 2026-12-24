@@ -8,8 +8,10 @@ defmodule BloodNif.PrecompiledTest do
 
   setup do
     Mix.shell(Mix.Shell.Process)
+    cpu = System.get_env("BLOOD_CPU")
 
     on_exit(fn ->
+      if cpu, do: System.put_env("BLOOD_CPU", cpu), else: System.delete_env("BLOOD_CPU")
       Mix.shell(Mix.Shell.IO)
       System.delete_env("BLOOD_NIF_BUILD")
       System.delete_env("BLOOD_NIF_CACHE_DIR")
@@ -44,8 +46,19 @@ defmodule BloodNif.PrecompiledTest do
     assert message(fn -> define(url) end) =~ "is missing"
 
     System.put_env("BLOOD_NIF_BUILD", "1")
-    define(url)
+    # Linux refuses to package a library built for this machine's processor.
     args = [inspect(@module)]
+    System.delete_env("BLOOD_CPU")
+
+    if Precompiled.target() =~ "linux" do
+      define(url)
+
+      assert message(fn -> Mix.Tasks.BloodNif.Package.run(args ++ ["--output", dir]) end) =~
+               "BLOOD_CPU"
+    end
+
+    System.put_env("BLOOD_CPU", "generic")
+    define(url)
     Mix.Tasks.BloodNif.Package.run(args ++ ["--output", dir])
     Mix.Tasks.BloodNif.Checksum.run(args ++ ["--input", dir])
     System.delete_env("BLOOD_NIF_BUILD")

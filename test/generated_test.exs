@@ -222,4 +222,20 @@ defmodule BloodNif.GeneratedTest do
       6 -> junk(0)
     end
   end
+
+  test "the library exports only its entry point" do
+    [library] =
+      Path.wildcard(Application.app_dir(:blood_nif, "priv/native/kitchen-*.so"))
+
+    args = if match?({_, :darwin}, :os.type()), do: ~w(-gU), else: ~w(-D --defined-only)
+    {symbols, 0} = System.cmd("nm", args ++ [library])
+
+    assert for(
+             line <- String.split(symbols, "\n", trim: true),
+             do: line |> String.split() |> List.last()
+           ) in [
+             ["_nif_init"],
+             ["nif_init"]
+           ]
+  end
 end
