@@ -121,17 +121,18 @@ budget and `+sssdcpu 8192` are both tested.
 | Linux arm64, Alpine 3.25, OTP 28, clang 23 | Full suite, with Blood under `gcompat` |
 | Linux x86-64, Debian 13, OTP 27 | Full suite, under `qemu-user`. Three tests that compile needed more than the 60 second limit there and passed without it |
 | Local Hex registry on localhost | The demo resolved, compiled and passed with `blood_nif` as a Hex dependency |
-| `.github/workflows` | **Never run.** Only checked as YAML. The scripts they call were run by hand, except `ci/alpine.sh`, whose steps were run offline |
+| GitHub Actions, at a4c6cc7 | All ten jobs passed on their first run: the full suite on Ubuntu 24.04 (x86-64 and arm64), macOS 15 and Alpine 3.25 (x86-64 and arm64), ASan on three hosts, leaks on Linux, and lint |
 
-The Linux runs used a temporary virtual machine without a network.
+The other Linux runs used a temporary virtual machine without a network.
 
-## Open before a release
+## Releasing
 
-1. Choose where the source is hosted, set `source_url`, and let CI pass there.
-   x86-64 has only run under emulation, and Alpine x86-64 not at all.
-2. Set the version and changelog entry, and update the README's install
-   section. `ci/release-gate.sh` lists what is missing.
+1. Set the version and its changelog entry, and let CI pass on `main`.
+2. Push the tag `v<version>`. The release workflow runs CI again and then
+   `ci/release-gate.sh`.
 3. Publish by hand with `mix hex.publish`. No workflow does it.
+
+## Open
 
 Limits that need a change in Blood: stack overflow kills the VM, a trap leaks
 what the call owned, a library holds 65,536 live resources, and the packed

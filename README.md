@@ -13,9 +13,10 @@ and run your tests.
 | Platform | The test suite has run on |
 |---|---|
 | macOS arm64 | OTP 27, 28 and 29, Elixir 1.19 and 1.20 |
-| Linux arm64, glibc | Debian 13, OTP 27, Elixir 1.18 |
+| Linux arm64, glibc | Debian 13, OTP 27, Elixir 1.18. Ubuntu 24.04, OTP 28, Elixir 1.20 |
 | Linux arm64, musl | Alpine 3.25, OTP 28, Elixir 1.20. Blood needs `gcompat` there |
-| Linux x86-64, glibc | Debian 13 under emulation only, OTP 27, Elixir 1.18 |
+| Linux x86-64, glibc | Ubuntu 24.04, OTP 27 and 29, Elixir 1.18 and 1.20 |
+| Linux x86-64, musl | Alpine 3.25, OTP 28, Elixir 1.20, also with `gcompat` |
 
 Windows is not supported.
 
