@@ -71,6 +71,38 @@ defmodule BloodNif.ResourceTest do
     assert V.total(other) == 0
   end
 
+  test "every value borrowed by a trapped call is poisoned" do
+    {a, b} = {V.counter(), V.counter()}
+    assert_raise ErlangError, fn -> V.trap_two(a, b, 0) end
+
+    for c <- [a, b] do
+      error = assert_raise ErlangError, fn -> V.total(c) end
+      assert error.original == {:blood_nif, :poisoned_resource}
+    end
+  end
+
+  # More than the slot table holds, all of them still referenced from Erlang.
+  test "a poisoned value gives its slot back" do
+    poisoned =
+      for _ <- 1..70_000 do
+        c = V.counter()
+
+        try do
+          V.hit_then_trap(c, 0)
+        rescue
+          ErlangError -> c
+        end
+      end
+
+    assert V.hit(V.counter(), "still room") == 1
+    assert_raise ErlangError, fn -> V.total(hd(poisoned)) end
+  end
+
+  test "one process may outlive many values without collecting by hand" do
+    for _ <- 1..200_000, do: V.counter()
+    assert V.total(V.counter()) == 0
+  end
+
   # The slot table holds 65,536 values, so this fails unless collection frees them.
   test "garbage collection frees values" do
     for _ <- 1..20 do

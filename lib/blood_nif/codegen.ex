@@ -39,6 +39,8 @@ defmodule BloodNif.Codegen do
     """
   end
 
+  # A value is boxed as a vector of one. A trap takes the vector away and leaves the slot
+  # claimed by its thread, so putting an empty one back is what lets the slot be freed.
   def blood_source(d) do
     calls = d.functions |> Enum.with_index() |> Enum.map(fn {f, i} -> blood_call(d, f, i) end)
 
@@ -47,7 +49,14 @@ defmodule BloodNif.Codegen do
         """
 
         @export("bnif_drop_#{i}")
-        pub fn bnif_drop_#{i}(raw: u64) { let _ = std.hot.try_box_drop<#{path}>(raw) }
+        pub fn bnif_drop_#{i}(raw: u64) { let _ = std.hot.try_box_drop<Vec<#{path}>>(raw) }
+
+        @export("bnif_retire_#{i}")
+        pub fn bnif_retire_#{i}(raw: u64) -> u32 {
+            if std.hot.try_box_put<Vec<#{path}>>(raw, Vec.new<#{path}>()) is .Some(_) { return 0u32 }
+            let _ = std.hot.try_box_drop<Vec<#{path}>>(raw)
+            1u32
+        }
         """
       end
 
@@ -90,7 +99,12 @@ defmodule BloodNif.Codegen do
 
     args =
       Enum.map_join(params, "", fn p ->
-        name = if p.type == :bytes, do: "d#{p.n}", else: "p#{p.n}"
+        name =
+          cond do
+            p.mode == :ref -> "p#{p.n}[0]"
+            p.type == :bytes -> "d#{p.n}"
+            true -> "p#{p.n}"
+          end
 
         case p.convention do
           :mut -> "mut #{name}, "
@@ -105,7 +119,7 @@ defmodule BloodNif.Codegen do
       Enum.reduce(Enum.reverse(refs), "run_#{i}(#{args}mut out)", fn p, body ->
         borrow = if p.convention == :mut, do: "try_with_box_mut", else: "try_with_box"
         {:ref, path} = p.type
-        "std.hot.#{borrow}<#{path}, u32>(d#{p.n}, { p#{p.n} => #{body} }) ?? #{@poisoned}"
+        "std.hot.#{borrow}<Vec<#{path}>, u32>(d#{p.n}, { p#{p.n} => #{body} }) ?? #{@poisoned}"
       end)
 
     signature =
@@ -186,7 +200,9 @@ defmodule BloodNif.Codegen do
 
           [
             "let value: #{path} = #{call}",
-            "match std.hot.try_box_new_shared<#{path}>(move value) {",
+            "let boxed: Vec<#{path}> = Vec.with_capacity(1)",
+            "boxed.push(move value)",
+            "match std.hot.try_box_new_shared<Vec<#{path}>>(move boxed) {",
             "    .Ok(raw) => { bind.Pack.pack(raw, mut out); 0u32 },",
             "    .Err(_) => #{@exhausted},",
             "}"
@@ -268,9 +284,9 @@ defmodule BloodNif.Codegen do
       table(
         "const bnif_resource_def bnif_resources",
         for {{path, id}, i} <- Enum.with_index(resources) do
-          "{#{id}, \"blood_nif.v1.#{path}\", bnif_drop_#{i}}"
+          "{#{id}, \"blood_nif.v2.#{path}\", bnif_drop_#{i}, bnif_retire_#{i}}"
         end,
-        "{0, NULL, NULL}"
+        "{0, NULL, NULL, NULL}"
       ),
       "const int bnif_resource_count = #{length(resources)};\n",
       "ErlNifResourceType *bnif_resource_types[#{max(length(resources), 1)}];\n",

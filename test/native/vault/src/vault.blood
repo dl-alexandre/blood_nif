@@ -29,6 +29,9 @@ pub fn drain(mut to: Counter, mut source: Counter) { to.total += source.total; s
 /// Changes the counter, then traps.
 @derive(nif.Nif) pub fn hit_then_trap(mut c: Counter, zero: u64) -> u64 { c.total += 1; c.total / zero }
 
+/// Traps while two counters are borrowed, one of them only for reading.
+@derive(nif.Nif) pub fn trap_two(mut a: Counter, b: Counter, zero: u64) -> u64 { a.total += b.total; a.total / zero }
+
 @derive(nif.Nif)
 pub fn blob(size: u64) -> Blob fails { VaultError } {
     if size == 0 { fail VaultError.Empty }

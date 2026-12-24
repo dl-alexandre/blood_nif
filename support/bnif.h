@@ -368,21 +368,27 @@ static int bnif_decode(ErlNifEnv *env, bnif_reader *r, int index, ERL_NIF_TERM *
 /* ---- resources ---- */
 
 typedef void (*bnif_drop_fn)(uint64_t raw);
+/* Frees the slot of a value a trap took away. Answers 0 if the trap left the value alone.
+   Only the thread that trapped can do this. */
+typedef uint32_t (*bnif_retire_fn)(uint64_t raw);
 
 typedef struct {
     int type;           /* index into bnif_types */
     const char *name;   /* resource type name, versioned with this struct's layout */
     bnif_drop_fn drop;
+    bnif_retire_fn retire;
 } bnif_resource_def;
 
 /* `raw` names a slot in the Blood image that made it. After a hot upgrade to a new
    image that slot table is unreachable, so remember which image owns the value and
-   which image can free it. Images are pinned, so `drop` never dangles. */
+   which image can free it. Images are pinned, so `drop` never dangles. It is NULL once a
+   trap has poisoned the value, and read or changed there only under `lock`. */
 typedef struct {
     uint64_t raw;
     const void *image;
     bnif_drop_fn drop;
     ErlNifMutex *lock;
+    bnif_retire_fn retire;
 } bnif_resource;
 
 BNIF_TABLE const bnif_resource_def bnif_resources[];
@@ -413,6 +419,7 @@ static int bnif_make_resource(ErlNifEnv *env, int index, uint64_t raw, ERL_NIF_T
     res->raw = raw;
     res->image = &bnif_image;
     res->drop = drop;
+    res->retire = bnif_resources[slot].retire;
     res->lock = enif_mutex_create("bnif_resource");
     int ok = res->lock != NULL;
     if (ok) *out = enif_make_resource(env, res);
@@ -439,6 +446,7 @@ typedef struct {
     ERL_NIF_TERM term;
     const char *fault;
     int done;
+    int trap;
 } bnif_ctx;
 
 typedef uint32_t (*bnif_call_fn)(uint64_t ctx, const unsigned char *args, size_t len,
@@ -526,18 +534,31 @@ static ERL_NIF_TERM bnif_invoke(ErlNifEnv *env, int argc, const ERL_NIF_TERM arg
 
     /* One caller at a time per value, always locked in address order. */
     qsort(refs, (size_t)nrefs, sizeof *refs, bnif_ptr_cmp);
-    for (int i = 0; i < nrefs; i++) enif_mutex_lock(refs[i]->lock);
-    bnif_ctx ctx = {env, fn, 0, NULL, 0};
-    uint32_t status = fn->call((uint64_t)(uintptr_t)&ctx, args.p, args.len, direct);
-    /* A trap leaves a zero sentinel, so read the record before trusting the status. */
-    int trap = blood_last_trap_code();
+    int poisoned = 0;
+    for (int i = 0; i < nrefs; i++) {
+        enif_mutex_lock(refs[i]->lock);
+        poisoned |= !refs[i]->drop;
+    }
+    bnif_ctx ctx = {env, fn, 0, NULL, 0, 0};
+    uint32_t status = BNIF_POISONED;
+    if (!poisoned) {
+        status = fn->call((uint64_t)(uintptr_t)&ctx, args.p, args.len, direct);
+        /* A trap leaves a zero sentinel, so read the record before trusting the status,
+           and before `retire`, which clears it. */
+        int trap = blood_last_trap_code();
+        if (trap) {
+            ctx.trap = 1;
+            ctx.term = enif_make_tuple3(env, enif_make_atom(env, "blood_trap"),
+                enif_make_int(env, trap),
+                enif_make_string(env, blood_last_trap_msg(), ERL_NIF_LATIN1));
+            for (int i = 0; i < nrefs; i++)
+                if (refs[i]->retire(refs[i]->raw)) refs[i]->drop = NULL;
+        }
+    }
     for (int i = nrefs; i-- > 0;) enif_mutex_unlock(refs[i]->lock);
     bnif_buf_free(&args);
 
-    if (trap)
-        return enif_raise_exception(env, enif_make_tuple3(env,
-            enif_make_atom(env, "blood_trap"), enif_make_int(env, trap),
-            enif_make_string(env, blood_last_trap_msg(), ERL_NIF_LATIN1)));
+    if (ctx.trap) return enif_raise_exception(env, ctx.term);
     if (status == BNIF_BADARG) return enif_make_badarg(env);
     if (status == BNIF_POISONED) return bnif_raise(env, "poisoned_resource");
     if (status == BNIF_EXHAUSTED) return bnif_raise(env, "too_many_resources");
