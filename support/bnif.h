@@ -8,6 +8,16 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* BLOOD_NIF_SANITIZE builds call malloc directly, so a report names the caller here. */
+#ifndef __has_feature
+#define __has_feature(x) 0
+#endif
+#if __has_feature(address_sanitizer)
+#define enif_alloc malloc
+#define enif_realloc realloc
+#define enif_free free
+#endif
+
 #define BNIF_TABLE extern __attribute__((visibility("hidden")))
 /* bind.reader refuses longer messages, so larger arguments are refused here first.
    Top-level binaries and strings are not packed and have no such limit. */

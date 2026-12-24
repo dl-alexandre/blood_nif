@@ -77,4 +77,29 @@ defmodule BloodNif.BuildTest do
     assert assert_raise(Mix.Error, fn -> Compiler.build!(config) end).message =~
              "no function marked"
   end
+
+  test "an untested Blood is refused unless allowed" do
+    assert Compiler.version_status("0.0.22", nil) == :tested
+    assert {:refused, message} = Compiler.version_status("0.0.23", nil)
+    assert message =~ "found 0.0.23"
+    assert message =~ "BLOOD_NIF_UNTESTED_BLOOD=1"
+    assert {:untested, _} = Compiler.version_status("0.0.23", "1")
+    assert {:refused, _} = Compiler.version_status(nil, "0")
+  end
+
+  test "a compiler of another version stops the build", %{tmp_dir: dir} do
+    config = config(dir, "@derive(nif.Nif) pub fn one() -> u8 { 1 }\n")
+    fake = Path.join(dir, "bin/blood")
+    File.mkdir_p!(Path.dirname(fake))
+    File.write!(fake, "#!/bin/sh\necho 'blood 9.9.9 (#0)'\n")
+    File.chmod!(fake, 0o755)
+    path = System.get_env("PATH")
+    System.put_env("PATH", Path.dirname(fake) <> ":" <> path)
+
+    try do
+      assert assert_raise(Mix.Error, fn -> Compiler.build!(config) end).message =~ "found 9.9.9"
+    after
+      System.put_env("PATH", path)
+    end
+  end
 end

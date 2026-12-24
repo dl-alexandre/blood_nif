@@ -22,6 +22,9 @@ defmodule Mix.Tasks.BloodNif.Package do
     info = info!(module)
     target = BloodNif.Precompiled.target()
 
+    if BloodNif.Compiler.sanitizer(),
+      do: Mix.raise("unset BLOOD_NIF_SANITIZE: a sanitized library cannot be released")
+
     if target =~ "unsupported", do: Mix.raise("cannot name a library for #{target}")
 
     if target =~ "linux" and System.get_env("BLOOD_CPU") in [nil, ""],

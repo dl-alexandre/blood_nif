@@ -118,6 +118,7 @@ defmodule BloodNif.Compiler do
         config.shim,
         :erlang.system_info(:version),
         System.get_env("BLOOD_CPU"),
+        sanitizer(),
         macos_version()
       })
     )
@@ -130,8 +131,6 @@ defmodule BloodNif.Compiler do
   end
 
   defp compile!(%{shim: nil} = config) do
-    check_version!()
-
     unless File.regular?(Path.join(config.path, "package.blood")),
       do: Mix.raise("no package.blood in #{config.path}")
 
@@ -160,6 +159,7 @@ defmodule BloodNif.Compiler do
       File.cp!(file, target)
     end
 
+    check_version!(root)
     names = config |> blood!(root, ~w(map crate --names --all --limit 1000000)) |> derived_names()
     if names == [], do: Mix.raise("#{config.path} has no function marked @derive(nif.Nif)")
     write!(root, "describe/src/main.blood", Codegen.describe_source(names))
@@ -175,16 +175,22 @@ defmodule BloodNif.Compiler do
     header = "#{config.crate}.h"
     archive = Path.join(config.stage, "lib#{config.crate}.a")
 
-    blood!(config, root, [
-      "build",
-      "blood_nif_calls",
-      "--emit",
-      "staticlib",
-      "--emit-header",
-      Path.join(config.stage, header),
-      "-o",
-      archive
-    ])
+    blood!(
+      config,
+      root,
+      [
+        "build" | sanitizer_flags()
+      ] ++
+        [
+          "blood_nif_calls",
+          "--emit",
+          "staticlib",
+          "--emit-header",
+          Path.join(config.stage, header),
+          "-o",
+          archive
+        ]
+    )
 
     write!(config.stage, "bnif.h", @support_files["bnif.h"])
     write!(config.stage, "nif.c", Codegen.c_source(descriptor, config.module, header))
@@ -193,23 +199,25 @@ defmodule BloodNif.Compiler do
 
   # A hand-written C file registers its own functions, so there is nothing to describe.
   defp compile!(config) do
-    check_version!()
+    check_version!(config.path)
     header = Path.join(config.stage, "#{config.crate}.h")
     archive = Path.join(config.stage, "lib#{config.crate}.a")
     db = Path.join(config.stage, "db")
 
-    blood!(config, config.path, [
-      "--db",
-      db,
-      "build",
-      package_name!(config.path),
-      "--emit",
-      "staticlib",
-      "--emit-header",
-      header,
-      "-o",
-      archive
-    ])
+    blood!(
+      config,
+      config.path,
+      ["--db", db, "build" | sanitizer_flags()] ++
+        [
+          package_name!(config.path),
+          "--emit",
+          "staticlib",
+          "--emit-header",
+          header,
+          "-o",
+          archive
+        ]
+    )
 
     {[], link!(config, Path.join(config.path, config.shim), archive)}
   end
@@ -237,14 +245,50 @@ defmodule BloodNif.Compiler do
   defp derived_names(text),
     do: for([_, owner, trait, short] <- Regex.scan(@derived, text), do: {owner, trait, short})
 
-  defp check_version! do
-    version = "blood" |> run!(["--version"], File.cwd!()) |> String.split() |> Enum.at(1)
+  # Asked where the build runs, in case `blood` picks a toolchain by directory.
+  defp check_version!(dir) do
+    version = "blood" |> run!(["--version"], dir) |> String.split() |> Enum.at(1)
 
-    unless version in @tested_blood do
-      Mix.shell().error(
-        "blood_nif is tested with Blood #{Enum.join(@tested_blood, ", ")}, found #{version}. " <>
-          "Blood makes no compatibility promise before 1.0."
-      )
+    case version_status(version, System.get_env("BLOOD_NIF_UNTESTED_BLOOD")) do
+      :tested -> :ok
+      {:untested, message} -> Mix.shell().error(message)
+      {:refused, message} -> Mix.raise(message)
+    end
+  end
+
+  # The packed format and the derive facts can change in any release, and a changed format
+  # could decode to a wrong value. So an untested compiler is a choice, not a default.
+  @doc false
+  def version_status(version, _) when version in @tested_blood, do: :tested
+
+  def version_status(version, allow) do
+    message =
+      "blood_nif is tested with Blood #{Enum.join(@tested_blood, ", ")}, found #{version}"
+
+    if allow in ["1", "true"],
+      do: {:untested, message},
+      else:
+        {:refused,
+         "#{message}. Install a tested version with `blood toolchain install " <>
+           "#{List.last(@tested_blood)}`, or set BLOOD_NIF_UNTESTED_BLOOD=1 and run your tests"}
+  end
+
+  @doc "The sanitizer to build with, for finding memory errors. Never for release."
+  def sanitizer do
+    case System.get_env("BLOOD_NIF_SANITIZE") do
+      empty when empty in [nil, ""] -> nil
+      "address" -> "address"
+      other -> Mix.raise("BLOOD_NIF_SANITIZE must be address, got: #{other}")
+    end
+  end
+
+  defp sanitizer_flags, do: if(sanitizer(), do: ["--asan"], else: [])
+
+  defp sanitizer_cflags do
+    cond do
+      !sanitizer() -> []
+      :os.type() == {:unix, :linux} -> ~w(-g -fsanitize=address -shared-libsan)
+      true -> ~w(-g -fsanitize=address)
     end
   end
 
@@ -254,6 +298,7 @@ defmodule BloodNif.Compiler do
     run!(
       "clang",
       @cflags ++
+        sanitizer_cflags() ++
         macos_flags() ++
         ["-I", erl_include(), "-I", config.stage, source, archive] ++ link_flags() ++ ["-o", lib],
       config.stage
