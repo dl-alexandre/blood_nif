@@ -46,3 +46,19 @@ Findings while reviewing the first working version:
 | A list of empty structs packs to no bytes, so its length could not be bounded. | Refused at build time. |
 | Erlang has no NaN or infinity. | Raises `{:blood_nif, :non_finite_float}`. |
 | `bind.Pack` wants map keys in order, large Erlang maps have none. | Sorted before encoding, tested past 32 keys. |
+
+## Phase 3: resources
+
+| Finding | Outcome |
+|---|---|
+| A pinned image stays registered under its path, so `dlopen` returned the old library after an upgrade and edited code silently did not run. Introduced by the phase 1 pin and caught by a test here. | Fixed: library names carry a content hash and replaced builds are removed. |
+| A value belongs to the slot table of the image that made it. | A reference from an older image raises `:stale_resource` and is freed by its own image. |
+| A trap during a borrow leaves the value half changed. | Blood takes the value away and every later use raises `:poisoned_resource`. |
+| Two locks taken in argument order can deadlock. | Locked in address order, tested with opposing callers. Passing one value twice is `badarg`. |
+| Waiting on a lock would stall an ordinary scheduler. | `nif.NifFast` with a resource parameter is refused at build time. |
+
+Resident memory stayed flat over repeated large resources, structs, failures,
+traps and rejected arguments.
+
+Open: each image holds at most 65,536 live values, and a poisoned value keeps
+its slot until the VM stops.

@@ -23,17 +23,14 @@ defmodule BloodNif do
   defmacro __using__(opts) do
     quote bind_quoted: [opts: opts] do
       blood_nif_config = BloodNif.__config__(__MODULE__, opts)
-      blood_nif_stubs = BloodNif.Compiler.build!(blood_nif_config)
+      {blood_nif_library, blood_nif_stubs} = BloodNif.Compiler.build!(blood_nif_config)
 
       # Without on_load, so Mix can ask it about staleness without loading the NIF.
       defmodule BloodNifBuild do
         @moduledoc false
         @config blood_nif_config
         @stamp BloodNif.Compiler.stamp(blood_nif_config)
-        def __mix_recompile__? do
-          not File.exists?(BloodNif.Compiler.artifact(@config)) or
-            BloodNif.Compiler.stamp(@config) != @stamp
-        end
+        def __mix_recompile__?, do: BloodNif.Compiler.stale?(@config, @stamp)
       end
 
       for {name, params, types, result, doc} <- blood_nif_stubs do
@@ -48,10 +45,10 @@ defmodule BloodNif do
 
       @on_load :__load_blood_nif__
       @blood_nif_app Keyword.fetch!(opts, :otp_app)
-      @blood_nif_crate blood_nif_config.crate
+      @blood_nif_library blood_nif_library
       @doc false
       def __load_blood_nif__ do
-        path = Application.app_dir(@blood_nif_app, "priv/native/" <> @blood_nif_crate)
+        path = Application.app_dir(@blood_nif_app, "priv/native/" <> @blood_nif_library)
         :erlang.load_nif(String.to_charlist(path), 0)
       end
     end

@@ -26,34 +26,36 @@ defmodule BloodNif.BuildTest do
 
   test "builds once, then only when something changed", %{tmp_dir: dir} do
     config = config(dir, "@derive(nif.Nif) pub fn one() -> u8 { 1 }\n")
-    assert [{:one, [], [], _, nil}] = Compiler.build!(config)
-    artifact = Compiler.artifact(config)
+    assert {library, [{:one, [], [], _, nil}]} = Compiler.build!(config)
+    artifact = Path.join(config.out, library <> ".so")
     inode = File.stat!(artifact).inode
     stamp = Compiler.stamp(config)
 
-    Compiler.build!(config)
+    assert {^library, _} = Compiler.build!(config)
     assert File.stat!(artifact).inode == inode
+    refute Compiler.stale?(config, stamp)
 
     File.write!(
       Path.join(config.path, "src/more.blood"),
       "namespace tiny\n@derive(nif.Nif) pub fn two() -> u8 { 2 }\n"
     )
 
-    assert Compiler.stamp(config) != stamp
-    assert [{:one, _, _, _, _}, {:two, _, _, _, _}] = Compiler.build!(config)
-    assert File.stat!(artifact).inode != inode
+    assert Compiler.stale?(config, stamp)
+    assert {newer, [{:one, _, _, _, _}, {:two, _, _, _, _}]} = Compiler.build!(config)
+    assert newer != library
+    assert File.ls!(config.out) == [newer <> ".so"]
 
-    File.rm!(artifact)
+    File.rm!(Path.join(config.out, newer <> ".so"))
+    assert Compiler.stale?(config, Compiler.stamp(config))
     Compiler.build!(config)
-    assert File.exists?(artifact)
-    assert File.ls!(config.out) == ["tiny.so"]
+    assert File.ls!(config.out) == [newer <> ".so"]
   end
 
   test "a compile error names the file the user edits", %{tmp_dir: dir} do
     config = config(dir, "@derive(nif.Nif) pub fn one() -> u8 { \"no\" }\n")
     message = assert_raise(Mix.Error, fn -> Compiler.build!(config) end).message
     assert message =~ "native/tiny/src/tiny.blood:2"
-    refute File.exists?(Compiler.artifact(config))
+    refute File.exists?(config.out)
   end
 
   test "generic functions, services and unsupported types are refused", %{tmp_dir: dir} do

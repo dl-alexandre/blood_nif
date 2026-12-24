@@ -12,26 +12,56 @@ defmodule BloodNif.Compiler do
 
   @tested_blood ["0.0.22"]
 
-  @doc "Builds `config` unless an identical build is already in place. Returns the stubs."
+  @doc "Builds `config` unless an identical build is in place. Returns the library name and stubs."
   def build!(config) do
     stamp = stamp(config)
+    library = library(config, stamp)
     stamp_file = Path.join(config.stage, "stamp")
 
-    with true <- File.exists?(artifact(config)),
+    with true <- File.exists?(Path.join(config.out, library <> ".so")),
          {:ok, stored} <- File.read(stamp_file),
          {^stamp, stubs} <- :erlang.binary_to_term(stored) do
-      stubs
+      {library, stubs}
     else
       _ ->
         File.mkdir_p!(config.stage)
         File.rm_rf!(stamp_file)
-        stubs = compile!(config)
+        {stubs, built} = compile!(config)
+        install!(config, built, library)
         File.write!(stamp_file, :erlang.term_to_binary({stamp, stubs}))
-        stubs
+        {library, stubs}
     end
   end
 
-  def artifact(config), do: Path.join(config.out, "#{config.crate}.so")
+  # The name carries the content. dlopen hands back an image that is already mapped
+  # under the same path, so a stable name would keep running the old code after an upgrade.
+  defp library(config, stamp),
+    do: "#{config.crate}-#{stamp |> binary_part(0, 8) |> Base.encode16(case: :lower)}"
+
+  @doc "Whether the build recorded as `stamp` is gone or no longer matches its sources."
+  def stale?(config, stamp) do
+    stamp(config) != stamp or
+      not File.exists?(Path.join(config.out, library(config, stamp) <> ".so"))
+  end
+
+  @doc "Puts a library in place and drops the builds it replaces."
+  def install!(config, file, library) do
+    File.mkdir_p!(config.out)
+    target = Path.join(config.out, library <> ".so")
+
+    # Rename within one directory, so nobody loads a half-written file.
+    staged = Path.join(config.out, ".#{library}.so.#{System.pid()}")
+    File.cp!(file, staged)
+    File.rename!(staged, target)
+
+    old = ~r/^#{config.crate}-[0-9a-f]{16}\.so$/
+
+    for name <- File.ls!(config.out), name =~ old, name != library <> ".so" do
+      File.rm(Path.join(config.out, name))
+    end
+
+    :ok
+  end
 
   @doc "Changes whenever anything that shapes the artifact does."
   def stamp(config) do
@@ -125,8 +155,7 @@ defmodule BloodNif.Compiler do
 
     write!(config.stage, "bnif.h", @support_files["bnif.h"])
     write!(config.stage, "nif.c", Codegen.c_source(descriptor, config.module, header))
-    link!(config, Path.join(config.stage, "nif.c"), archive)
-    Codegen.stubs(descriptor)
+    {Codegen.stubs(descriptor), link!(config, Path.join(config.stage, "nif.c"), archive)}
   end
 
   # A hand-written C file registers its own functions, so there is nothing to describe.
@@ -149,8 +178,7 @@ defmodule BloodNif.Compiler do
       archive
     ])
 
-    link!(config, Path.join(config.path, config.shim), archive)
-    []
+    {[], link!(config, Path.join(config.path, config.shim), archive)}
   end
 
   defp write_package!(root, name, package, extra) do
@@ -188,7 +216,6 @@ defmodule BloodNif.Compiler do
   end
 
   defp link!(config, source, archive) do
-    File.mkdir_p!(config.out)
     lib = Path.join(config.stage, "#{config.crate}.so")
 
     run!(
@@ -198,10 +225,7 @@ defmodule BloodNif.Compiler do
       config.stage
     )
 
-    # Rename within one directory: a running VM keeps the file it already mapped.
-    staged = Path.join(config.out, ".#{config.crate}.so.#{System.pid()}")
-    File.cp!(lib, staged)
-    File.rename!(staged, artifact(config))
+    lib
   end
 
   defp link_flags do

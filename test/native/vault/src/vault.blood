@@ -1,0 +1,44 @@
+/// Resources: values that stay in Blood while Erlang holds a reference.
+namespace vault
+
+@derive(nif.Resource)
+pub struct Counter { hits: Map<str, u64>, total: u64 }
+
+@derive(nif.Resource)
+pub struct Blob { bytes: Vec<u8> }
+
+pub enum VaultError { Empty }
+
+@derive(nif.Nif) pub fn counter() -> Counter { Counter { hits: Map.new(), total: 0 } }
+
+@derive(nif.Nif)
+pub fn hit(mut c: Counter, move key: str) -> u64 {
+    c.total += 1
+    let n: u64 = (c.hits.get(key) ?? 0) + 1
+    c.hits.insert(key.clone(), n)
+    n
+}
+
+@derive(nif.Nif) pub fn total(c: Counter) -> u64 { c.total }
+@derive(nif.Nif) pub fn hits(c: Counter) -> Map<str, u64> { c.hits.clone() }
+
+/// Moves every hit from one counter to another.
+@derive(nif.Nif)
+pub fn drain(mut to: Counter, mut source: Counter) { to.total += source.total; source.total = 0 }
+
+/// Changes the counter, then traps.
+@derive(nif.Nif) pub fn hit_then_trap(mut c: Counter, zero: u64) -> u64 { c.total += 1; c.total / zero }
+
+@derive(nif.Nif)
+pub fn blob(size: u64) -> Blob fails { VaultError } {
+    if size == 0 { fail VaultError.Empty }
+    let bytes: Vec<u8> = Vec.with_capacity(size)
+    for i in 0..size { bytes.push((i % 251).to_u8()) }
+    Blob { bytes }
+}
+
+@derive(nif.Nif) pub fn blob_size(b: Blob) -> u64 { b.bytes.len() }
+@derive(nif.Nif) pub fn first_or_fail(b: Blob, at: u64) -> u8 fails { VaultError } {
+    if at >= b.bytes.len() { fail VaultError.Empty }
+    b.bytes[at]
+}
