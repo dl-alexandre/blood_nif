@@ -1,0 +1,76 @@
+/// Every shape blood_nif supports, called for real by test/generated_test.exs.
+namespace kitchen
+
+/// Counts how often `b` occurs in `data`.
+///
+/// Runs on a "dirty" scheduler: C:\path, #{not_interpolated}.
+@derive(nif.Nif)
+pub fn count_byte(data: [u8], b: u8) -> u64 {
+    let count: u64 = 0
+    for x in data { if x == b { count += 1 } }
+    count
+}
+
+@derive(nif.NifFast) pub fn id_bool(x: bool) -> bool { x }
+@derive(nif.NifFast) pub fn id_u8(x: u8) -> u8 { x }
+@derive(nif.NifFast) pub fn id_u16(x: u16) -> u16 { x }
+@derive(nif.NifFast) pub fn id_u32(x: u32) -> u32 { x }
+@derive(nif.NifFast) pub fn id_u64(x: u64) -> u64 { x }
+@derive(nif.NifFast) pub fn id_i8(x: i8) -> i8 { x }
+@derive(nif.NifFast) pub fn id_i16(x: i16) -> i16 { x }
+@derive(nif.NifFast) pub fn id_i32(x: i32) -> i32 { x }
+@derive(nif.NifFast) pub fn id_i64(x: i64) -> i64 { x }
+@derive(nif.NifFast) pub fn id_f32(x: f32) -> f32 { x }
+@derive(nif.NifFast) pub fn id_f64(x: f64) -> f64 { x }
+@derive(nif.NifFast) pub fn ratio(a: f64, b: f64) -> f64 { a / b }
+
+@derive(nif.Nif) pub fn greet(name: str) -> str { "hello $name" }
+@derive(nif.Nif) pub fn own_text(move text: str) -> str { text }
+@derive(nif.Nif) pub fn reversed(data: Vec<u8>) -> Vec<u8> { let out = data.clone(); out.reverse(); out }
+@derive(nif.Nif) pub fn tail(data: [u8]) -> [u8] { if data.len() == 0 { data } else { data[1..data.len()] } }
+@derive(nif.NifIo) pub fn nothing() { }
+
+@derive(nif.Nif) pub fn sum(xs: [i64]) -> i64 { let t: i64 = 0; for x in xs { t += x }; t }
+@derive(nif.Nif) pub fn doubled(move xs: Vec<u32>) -> Vec<u32> { xs.map { x => x * 2 } }
+@derive(nif.Nif) pub fn swap(pair: (u8, str)) -> (str, u8) { let (a, b) = pair; (b.clone(), a) }
+@derive(nif.Nif) pub fn triple(t: (i8, bool, f64)) -> (i8, bool, f64) { t }
+@derive(nif.Nif) pub fn half(x: Option<u32>) -> Option<u32> { if x is .Some(v) { .Some(v / 2) } else { .None } }
+@derive(nif.Nif) pub fn id_index(m: Map<str, Vec<i16>>) -> Map<str, Vec<i16>> { m.clone() }
+@derive(nif.Nif) pub fn id_numbers(m: Map<i64, bool>) -> Map<i64, bool> { m.clone() }
+
+@derive(bind.Pack, Copy) pub enum Color { Red, DeepBlue }
+@derive(bind.Pack) pub enum Shape { Dot, Circle { radius: f64 }, Rect(u32, u32), Tinted(Color) }
+@derive(bind.Pack) pub struct Point { x: i32, y: i32 }
+@derive(bind.Pack) pub struct Scene { name: str, origin: Point, shapes: Vec<Shape>, notes: Map<str, str>, blob: Vec<u8> }
+
+@derive(nif.Nif) pub fn other_color(c: Color) -> Color { match c { Color.Red => Color.DeepBlue, Color.DeepBlue => Color.Red } }
+@derive(nif.Nif) pub fn id_shape(s: Shape) -> Shape { s.clone() }
+@derive(nif.Nif) pub fn shift(move s: Scene, dx: i32) -> Scene { s.origin.x += dx; s }
+
+pub enum MathError { DivideByZero, TooBig { limit: u64, what: str }, Pair(u8, Color) }
+pub struct Refusal { out: str }
+pub struct Bare { }
+
+@derive(nif.Nif)
+pub fn divide(a: u64, b: u64) -> u64 fails { MathError } {
+    if b == 0 { fail MathError.DivideByZero }
+    if a > 1000 { fail MathError.TooBig { limit: 1000, what: "a" } }
+    if a == 7 { fail MathError.Pair(7, Color.DeepBlue) }
+    a / b
+}
+
+@derive(nif.Nif)
+pub fn check(n: u8) fails { Refusal, MathError, Bare } {
+    if n == 1 { fail Refusal { out: "no" } }
+    if n == 2 { fail MathError.DivideByZero }
+    if n == 3 { fail Bare { } }
+}
+
+@derive(nif.Nif)
+pub fn parse(text: str) -> Result<u64, str> {
+    try { Result<u64, str>.Ok(std.num.parse_u64(text)?) } catch { _ => Result<u64, str>.Err("not a number") }
+}
+
+/// Divides without checking, so zero traps.
+@derive(nif.Nif) pub fn unchecked_divide(a: u64, b: u64) -> u64 { a / b }
+@derive(nif.Nif) pub fn at(xs: Vec<u8>, i: u64) -> u8 { xs[i] }

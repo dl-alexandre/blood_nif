@@ -7,3 +7,4 @@
 *.dylib
 hello.h
 erl_crash.dump
+/tmp/

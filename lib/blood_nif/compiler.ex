@@ -1,0 +1,245 @@
+defmodule BloodNif.Compiler do
+  @moduledoc false
+  # Stages a Blood package, asks the compiler what it exports, generates the glue and links it.
+
+  alias BloodNif.{Codegen, Descriptor}
+
+  @support Path.expand("../../support", __DIR__)
+  @sources ~w(nif/package.blood nif/src/nif.blood bnif.h)
+  for file <- @sources, do: @external_resource(Path.join(@support, file))
+  # Embedded, so a dependency needs nothing but its compiled modules.
+  @support_files Map.new(@sources, &{&1, File.read!(Path.join(@support, &1))})
+
+  @tested_blood ["0.0.22"]
+
+  @doc "Builds `config` unless an identical build is already in place. Returns the stubs."
+  def build!(config) do
+    stamp = stamp(config)
+    stamp_file = Path.join(config.stage, "stamp")
+
+    with true <- File.exists?(artifact(config)),
+         {:ok, stored} <- File.read(stamp_file),
+         {^stamp, stubs} <- :erlang.binary_to_term(stored) do
+      stubs
+    else
+      _ ->
+        File.mkdir_p!(config.stage)
+        File.rm_rf!(stamp_file)
+        stubs = compile!(config)
+        File.write!(stamp_file, :erlang.term_to_binary({stamp, stubs}))
+        stubs
+    end
+  end
+
+  def artifact(config), do: Path.join(config.out, "#{config.crate}.so")
+
+  @doc "Changes whenever anything that shapes the artifact does."
+  def stamp(config) do
+    sources =
+      for file <- source_files(config.path),
+          do: {Path.relative_to(file, config.path), File.read!(file)}
+
+    toolchain =
+      case System.find_executable("blood") do
+        nil -> nil
+        exe -> {exe, exe |> File.stat!() |> Map.take([:size, :mtime])}
+      end
+
+    :erlang.md5(
+      :erlang.term_to_binary({
+        sources,
+        toolchain,
+        @support_files,
+        Codegen.module_info(:md5),
+        __MODULE__.module_info(:md5),
+        config.module,
+        config.shim,
+        :erlang.system_info(:version),
+        System.get_env("BLOOD_CPU")
+      })
+    )
+  end
+
+  defp source_files(path) do
+    Path.wildcard(Path.join(path, "**/*"))
+    |> Enum.filter(&File.regular?/1)
+    |> Enum.sort()
+  end
+
+  defp compile!(%{shim: nil} = config) do
+    check_version!()
+
+    unless File.regular?(Path.join(config.path, "package.blood")),
+      do: Mix.raise("no package.blood in #{config.path}")
+
+    package = package_name!(config.path)
+    root = Path.join(config.stage, "workspace")
+
+    write!(
+      root,
+      "workspace.blood",
+      ~s(Workspace { members: ["nif", "crate", "describe", "calls"] }\n)
+    )
+
+    write!(root, "nif/package.blood", @support_files["nif/package.blood"])
+    write!(root, "nif/src/nif.blood", @support_files["nif/src/nif.blood"])
+    write_package!(root, "describe", package, "")
+    write!(root, "describe/src/main.blood", Codegen.describe_source([]))
+    write_package!(root, "calls", package, ~s(ffi: Ffi { symbols: ["bnif_*"] }, ))
+    write!(root, "calls/src/calls.blood", "namespace blood_nif_calls\n")
+
+    crate = Path.join(root, "crate")
+    File.rm_rf!(crate)
+
+    for file <- source_files(config.path) do
+      target = Path.join(crate, Path.relative_to(file, config.path))
+      File.mkdir_p!(Path.dirname(target))
+      File.cp!(file, target)
+    end
+
+    names = config |> blood!(root, ~w(map crate --names --all --limit 1000000)) |> derived_names()
+    if names == [], do: Mix.raise("#{config.path} has no function marked @derive(nif.Nif)")
+    write!(root, "describe/src/main.blood", Codegen.describe_source(names))
+
+    exe = Path.join(config.stage, "describe")
+    blood!(config, root, ["build", "blood_nif_describe.main", "--dev", "-o", exe])
+    descriptor = exe |> run!([], root) |> Descriptor.parse!()
+
+    if descriptor.functions == [],
+      do: Mix.raise("#{config.path} has no function marked @derive(nif.Nif)")
+
+    write!(root, "calls/src/calls.blood", Codegen.blood_source(descriptor))
+    header = "#{config.crate}.h"
+    archive = Path.join(config.stage, "lib#{config.crate}.a")
+
+    blood!(config, root, [
+      "build",
+      "blood_nif_calls",
+      "--emit",
+      "staticlib",
+      "--emit-header",
+      Path.join(config.stage, header),
+      "-o",
+      archive
+    ])
+
+    write!(config.stage, "bnif.h", @support_files["bnif.h"])
+    write!(config.stage, "nif.c", Codegen.c_source(descriptor, config.module, header))
+    link!(config, Path.join(config.stage, "nif.c"), archive)
+    Codegen.stubs(descriptor)
+  end
+
+  # A hand-written C file registers its own functions, so there is nothing to describe.
+  defp compile!(config) do
+    check_version!()
+    header = Path.join(config.stage, "#{config.crate}.h")
+    archive = Path.join(config.stage, "lib#{config.crate}.a")
+    db = Path.join(config.stage, "db")
+
+    blood!(config, config.path, [
+      "--db",
+      db,
+      "build",
+      package_name!(config.path),
+      "--emit",
+      "staticlib",
+      "--emit-header",
+      header,
+      "-o",
+      archive
+    ])
+
+    link!(config, Path.join(config.path, config.shim), archive)
+    []
+  end
+
+  defp write_package!(root, name, package, extra) do
+    write!(root, "#{name}/package.blood", """
+    Package { name: "blood_nif_#{name}", #{extra}deps: [Dep { name: "#{package}" }, Dep { name: "nif" }] }
+    """)
+  end
+
+  defp write!(root, name, content) do
+    path = Path.join(root, name)
+    File.mkdir_p!(Path.dirname(path))
+    File.write!(path, content)
+  end
+
+  defp package_name!(path) do
+    case Regex.run(~r/\bname:\s*"([^"]+)"/, File.read!(Path.join(path, "package.blood"))) do
+      [_, name] -> name
+      nil -> Mix.raise("#{path}/package.blood does not name its package")
+    end
+  end
+
+  @derived ~r/^(.+)\.(Nif|NifIo|NifFast|Resource)_for_(\w+)$/m
+  defp derived_names(text),
+    do: for([_, owner, trait, short] <- Regex.scan(@derived, text), do: {owner, trait, short})
+
+  defp check_version! do
+    version = "blood" |> run!(["--version"], File.cwd!()) |> String.split() |> Enum.at(1)
+
+    unless version in @tested_blood do
+      Mix.shell().error(
+        "blood_nif is tested with Blood #{Enum.join(@tested_blood, ", ")}, found #{version}. " <>
+          "Blood makes no compatibility promise before 1.0."
+      )
+    end
+  end
+
+  defp link!(config, source, archive) do
+    File.mkdir_p!(config.out)
+    lib = Path.join(config.stage, "#{config.crate}.so")
+
+    run!(
+      "clang",
+      ~w(-O2 -fPIC -Wall -Wextra -Werror) ++
+        ["-I", erl_include(), "-I", config.stage, source, archive] ++ link_flags() ++ ["-o", lib],
+      config.stage
+    )
+
+    # Rename within one directory: a running VM keeps the file it already mapped.
+    staged = Path.join(config.out, ".#{config.crate}.so.#{System.pid()}")
+    File.cp!(lib, staged)
+    File.rename!(staged, artifact(config))
+  end
+
+  defp link_flags do
+    case :os.type() do
+      {:unix, :darwin} -> ~w(-bundle -undefined dynamic_lookup -Wl,-exported_symbol,_nif_init)
+      {:unix, :linux} -> ~w(-shared -Wl,--exclude-libs,ALL -Wl,-Bsymbolic -pthread -ldl -lm)
+      other -> Mix.raise("blood_nif does not support #{inspect(other)}")
+    end
+  end
+
+  defp erl_include do
+    root = List.to_string(:code.root_dir())
+    erts = "erts-#{:erlang.system_info(:version)}"
+
+    [Path.join([root, erts, "include"]), Path.join([root, "usr", "include"])]
+    |> Enum.find(&File.exists?(Path.join(&1, "erl_nif.h"))) ||
+      Mix.raise("erl_nif.h not found under #{root}; install the Erlang development headers")
+  end
+
+  # Errors name the staged copy. Point them at the file the user edits.
+  defp blood!(config, root, args) do
+    shown = Path.relative_to_cwd(config.path)
+    run!("blood", args, root, &Regex.replace(~r{(?<![\w./-])crate/}, &1, shown <> "/"))
+  end
+
+  defp run!(tool, args, dir, rewrite \\ & &1) do
+    exe =
+      System.find_executable(tool) ||
+        Mix.raise(
+          "#{tool} is not on PATH#{if tool == "blood", do: "; see https://blood-lang.org/"}"
+        )
+
+    case System.cmd(exe, args, cd: dir, stderr_to_stdout: true) do
+      {output, 0} ->
+        output
+
+      {output, code} ->
+        Mix.raise("#{Path.basename(tool)} exited with #{code}\n#{rewrite.(output)}")
+    end
+  end
+end

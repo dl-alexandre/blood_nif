@@ -1,0 +1,161 @@
+/// Marks Blood functions and types that `blood_nif` exposes to the BEAM.
+namespace nif
+
+/// Exports a function on a dirty CPU scheduler, the safe default. Writes `Nif_for_<name>`.
+@deriver(nif.derive_cpu)
+pub trait Nif { fn nif_decl(probe: Option<Self>) -> str }
+
+/// Exports a function that mostly waits, on a dirty I/O scheduler. Writes `NifIo_for_<name>`.
+@deriver(nif.derive_io)
+pub trait NifIo { fn nif_io_decl(probe: Option<Self>) -> str }
+
+/// Exports a function on an ordinary scheduler. Only for work bounded well under a millisecond.
+/// Writes `NifFast_for_<name>`.
+@deriver(nif.derive_fast)
+pub trait NifFast { fn nif_fast_decl(probe: Option<Self>) -> str }
+
+/// On a struct: hand it to Erlang as an opaque reference instead of a term.
+@deriver(nif.derive_resource)
+pub trait Resource { fn resource_decl(probe: Option<Self>) -> str }
+
+priv struct Walk { seen: Set<u64>, defs: str }
+
+priv fn scalar(k: std.meta.Scalar) -> str {
+    match k {
+        std.meta.Scalar.U8 => "u8", std.meta.Scalar.U16 => "u16"
+        std.meta.Scalar.U32 => "u32", std.meta.Scalar.U64 => "u64"
+        std.meta.Scalar.I8 => "i8", std.meta.Scalar.I16 => "i16"
+        std.meta.Scalar.I32 => "i32", std.meta.Scalar.I64 => "i64"
+        std.meta.Scalar.F32 => "f32", std.meta.Scalar.F64 => "f64"
+        _ => "bad(unsupported scalar)"
+    }
+}
+
+priv fn is_u8(s: std.meta.Schema, ty: std.meta.Ty) -> bool {
+    std.meta.ty_node(s, ty) is std.meta.TyNode.Scalar { kind: std.meta.Scalar.U8 }
+}
+
+priv fn items(s: std.meta.Schema, tys: Vec<std.meta.Ty>, mut w: Walk) -> str {
+    let out: str = ""
+    for ty in tys {
+        if out.len() > 0 { out.push(",") }
+        out.push(spell(s, ty, mut w))
+    }
+    out
+}
+
+/// Spells a type. A shape with no term form is `bad(reason)`, which the generator reports with
+/// the function and parameter that reached it.
+priv fn spell(s: std.meta.Schema, ty: std.meta.Ty, mut w: Walk) -> str {
+    match std.meta.ty_node(s, ty) {
+        std.meta.TyNode.Unit => "unit"
+        std.meta.TyNode.Bool => "bool"
+        std.meta.TyNode.Scalar { kind } => scalar(kind)
+        std.meta.TyNode.Str => "str"
+        std.meta.TyNode.View { elem } => spell(s, elem, mut w)
+        std.meta.TyNode.Slice { elem } => if is_u8(s, elem) { "bytes" } else { "slice(${spell(s, elem, mut w)})" }
+        std.meta.TyNode.Tuple { items: tys } => "tuple(${items(s, tys, mut w)})"
+        std.meta.TyNode.Named { def, args } => {
+            let info = std.meta.def_info(s, def)
+            let targs = if args.len() > 0 { args } else { info.type_args }
+            let path = if info.generic_path.len() > 0 { info.generic_path } else { info.path }
+            if path == "std.Option" && targs.len() == 1 { return "option(${spell(s, targs[0], mut w)})" }
+            if path == "std.Vec" && targs.len() == 1 {
+                return if is_u8(s, targs[0]) { "binary" } else { "vec(${spell(s, targs[0], mut w)})" }
+            }
+            if path == "std.Result" && targs.len() == 2 { return "result(${items(s, targs, mut w)})" }
+            if path == "std.Map" && targs.len() == 2 { return "map(${items(s, targs, mut w)})" }
+            if targs.len() > 0 { return "bad(generic type ${path})" }
+            define(s, def, info, mut w)
+            "ref(${path})"
+        }
+        _ => "bad(no term form)"
+    }
+}
+
+priv fn field_lines(s: std.meta.Schema, fields: Vec<std.meta.Field>, mut w: Walk) -> str {
+    let out: str = ""
+    for f in fields {
+        let t = if f.refined is .Some(r) { spell(s, r.base, mut w) } else { spell(s, f.ty, mut w) }
+        out.push("field\t${f.name}\t${t}\n")
+    }
+    out
+}
+
+priv fn define(s: std.meta.Schema, def: std.meta.Def, info: std.meta.DefInfo, mut w: Walk) {
+    if !w.seen.insert(def.id) { return }
+    let text: str = match info.shape {
+        std.meta.DefShape.Struct { linear, fields } =>
+            "struct\t${info.path}\n${if linear { "linear\n" } else { "" }}${field_lines(s, fields, mut w)}"
+        std.meta.DefShape.Enum { linear, variants } => {
+            let out: str = "enum\t${info.path}\n"
+            if linear { out.push("linear\n") }
+            for v in variants {
+                out.push("variant\t${v.name}\t${v.positional}\n")
+                out.push(field_lines(s, v.fields, mut w))
+            }
+            out
+        }
+        _ => "other\t${info.path}\n"
+    }
+    w.defs.push(text)
+}
+
+priv fn escape(text: str) -> str { text.replace("\\", "\\\\").replace("\n", "\\n").replace("\t", " ") }
+
+priv fn describe_fn(s: std.meta.Schema, schedule: str) -> str fails { std.meta.Refused } {
+    let info = std.meta.def_info(s, s.target)
+    let std.meta.DefShape.Fn { sig, doc } = info.shape else {
+        fail std.meta.Refused { field: "", reason: "nif.Nif goes on a function; use nif.Resource or bind.Pack on types" }
+    }
+    if info.generic_path != "" { fail std.meta.Refused { field: "", reason: "a generic function cannot be a NIF" } }
+    if sig.needs.len() > 0 { fail std.meta.Refused { field: "", reason: "a NIF cannot need services; provide them inside the function" } }
+    let w = Walk { seen: Set.new<u64>(), defs: "" }
+    let out: str = "fn\t${info.path}\t${sig.name}\t${schedule}\t${spell(s, sig.return_type, mut w)}\n"
+    for p in sig.params {
+        let conv = match p.convention {
+            std.meta.Convention.Read => "read", std.meta.Convention.Inout => "mut", std.meta.Convention.Move => "move"
+        }
+        let t = if p.refined is .Some { "bad(refined parameter)" } else { spell(s, p.ty, mut w) }
+        out.push("param\t${p.name}\t${conv}\t${t}\n")
+    }
+    for e in sig.fails {
+        define(s, e, std.meta.def_info(s, e), mut w)
+        out.push("fail\t${std.meta.def_info(s, e).path}\n")
+    }
+    if doc.len() > 0 { out.push("doc\t${escape(doc)}\n") }
+    out.push(w.defs)
+    out
+}
+
+priv fn fn_plan(s: std.meta.Schema, schedule: str) -> std.meta.DerivePlan {
+    try {
+        let text = describe_fn(s, schedule)?
+        let b = std.meta.builder(s)
+        let body = quote { $text }
+        std.meta.define(b, [], std.meta.push_ty(mut b, std.meta.TyNode.Str), body)
+    } catch { std.meta.Refused { field, reason } => std.meta.DerivePlan.Refuse { field, reason } }
+}
+
+@budget(max_steps: 4000000)
+pub fn derive_cpu(s: std.meta.Schema) -> std.meta.DerivePlan { fn_plan(s, "cpu") }
+
+@budget(max_steps: 4000000)
+pub fn derive_io(s: std.meta.Schema) -> std.meta.DerivePlan { fn_plan(s, "io") }
+
+@budget(max_steps: 4000000)
+pub fn derive_fast(s: std.meta.Schema) -> std.meta.DerivePlan { fn_plan(s, "normal") }
+
+@budget(max_steps: 4000000)
+pub fn derive_resource(s: std.meta.Schema) -> std.meta.DerivePlan {
+    let info = std.meta.def_info(s, s.target)
+    match info.shape {
+        std.meta.DefShape.Struct { linear: false, .. } => {
+            let text = "resource\t${info.path}\n"
+            let b = std.meta.builder(s)
+            let body = quote { $text }
+            std.meta.emit_one(b, "resource_decl", std.meta.OverflowMode.Default, body)
+        }
+        _ => std.meta.DerivePlan.Refuse { field: "", reason: "nif.Resource goes on a non-linear struct" }
+    }
+}

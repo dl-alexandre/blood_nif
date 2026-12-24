@@ -1,0 +1,169 @@
+defmodule BloodNif.GeneratedTest do
+  use ExUnit.Case, async: true
+  import Bitwise
+  alias BloodNif.Kitchen, as: K
+
+  defp badarg(fun), do: assert_raise(ArgumentError, fun)
+
+  test "the banana suite, generated" do
+    for _ <- 1..1000, do: assert(K.count_byte("banana", ?a) == 3)
+    assert K.count_byte("", 0) == 0
+    assert K.count_byte(<<255, 0, 255>>, 255) == 2
+    assert K.count_byte(:binary.copy(<<0>>, 70_000), 0) == 70_000
+    for b <- [-1, 256, 1.5, :bad, 1 <<< 64], do: badarg(fn -> K.count_byte("a", b) end)
+    badarg(fn -> K.count_byte([1], 1) end)
+    badarg(fn -> K.count_byte(<<1::3>>, 1) end)
+  end
+
+  test "integers round trip at their limits and are refused past them" do
+    for bits <- [8, 16, 32, 64] do
+      unsigned = :"id_u#{bits}"
+      signed = :"id_i#{bits}"
+      top = (1 <<< bits) - 1
+      half = 1 <<< (bits - 1)
+
+      for v <- [0, 1, 127, 128, top], v <= top, do: assert(apply(K, unsigned, [v]) == v)
+      for v <- [0, -1, 1, -half, half - 1], do: assert(apply(K, signed, [v]) == v)
+      for v <- [-1, top + 1, 1.0, "1", nil], do: badarg(fn -> apply(K, unsigned, [v]) end)
+      for v <- [-half - 1, half, 1.0], do: badarg(fn -> apply(K, signed, [v]) end)
+    end
+  end
+
+  test "booleans and floats" do
+    assert K.id_bool(true) == true
+    assert K.id_bool(false) == false
+    for v <- [nil, 1, :yes], do: badarg(fn -> K.id_bool(v) end)
+
+    for v <- [0.0, -1.5, 1.7976931348623157e308, 5.0e-324], do: assert(K.id_f64(v) === v)
+    assert K.id_f32(0.5) === 0.5
+    badarg(fn -> K.id_f64(1) end)
+    badarg(fn -> K.id_f32(1.0e300) end)
+  end
+
+  test "a non-finite result raises, since Erlang has no such float" do
+    for {a, b} <- [{1.0, 0.0}, {0.0, 0.0}] do
+      error = assert_raise ErlangError, fn -> K.ratio(a, b) end
+      assert error.original == {:blood_nif, :non_finite_float}
+    end
+  end
+
+  test "text must be UTF-8, bytes need not be" do
+    assert K.greet("wörld") == "hello wörld"
+    assert K.greet("a\0b") == "hello a\0b"
+    assert K.own_text("") == ""
+    assert K.own_text(String.duplicate("é", 5000)) == String.duplicate("é", 5000)
+    badarg(fn -> K.greet(<<255>>) end)
+    assert K.reversed(<<1, 2, 255>>) == <<255, 2, 1>>
+    assert K.tail("banana") == "anana"
+    assert K.tail("") == ""
+    assert K.nothing() == :ok
+  end
+
+  test "lists, tuples, options and maps" do
+    assert K.sum([]) == 0
+    assert K.sum([1, -2, 3]) == 2
+    assert K.sum(Enum.to_list(1..100_000)) == 5_000_050_000
+    badarg(fn -> K.sum([1 | 2]) end)
+    badarg(fn -> K.sum([1, :two]) end)
+    assert K.doubled([1, 2]) == [2, 4]
+    assert K.swap({7, "x"}) == {"x", 7}
+    badarg(fn -> K.swap({7, "x", 1}) end)
+    assert K.triple({-1, true, 2.5}) == {-1, true, 2.5}
+    assert K.half(9) == 4
+    assert K.half(nil) == nil
+
+    # Past 32 keys the VM switches to an unordered representation.
+    for size <- [0, 1, 32, 33, 1000] do
+      index = Map.new(1..size//1, &{"key#{&1}", [&1, -&1]})
+      assert K.id_index(index) == index
+      numbers = Map.new(1..size//1, &{&1 * 7919 - 3_000_000, rem(&1, 2) == 0})
+      assert K.id_numbers(numbers) == numbers
+    end
+
+    badarg(fn -> K.id_index(%{atom: []}) end)
+  end
+
+  test "structs are maps and enums are atoms or tagged tuples" do
+    assert K.other_color(:red) == :deep_blue
+    badarg(fn -> K.other_color(:green) end)
+    badarg(fn -> K.other_color({:red}) end)
+
+    for s <- [:dot, {:circle, %{radius: 1.5}}, {:rect, 3, 4}, {:tinted, :red}],
+        do: assert(K.id_shape(s) == s)
+
+    for s <- [{:dot}, :circle, {:circle, 1.5}, {:rect, 3}, {:rect, 3, 4, 5}, {}],
+        do: badarg(fn -> K.id_shape(s) end)
+
+    scene = %{
+      name: "s",
+      origin: %{x: 1, y: -1},
+      shapes: [:dot, {:rect, 1, 2}],
+      notes: %{"b" => "2", "a" => "1"},
+      blob: <<0, 255>>
+    }
+
+    assert K.shift(scene, 4) == put_in(scene.origin.x, 5)
+    badarg(fn -> K.shift(Map.delete(scene, :blob), 4) end)
+  end
+
+  test "declared failures become error tuples" do
+    assert K.divide(6, 3) == {:ok, 2}
+    assert K.divide(1, 0) == {:error, :divide_by_zero}
+    assert K.divide(1001, 1) == {:error, {:too_big, %{limit: 1000, what: "a"}}}
+    assert K.divide(7, 1) == {:error, {:pair, 7, :deep_blue}}
+    assert K.check(0) == :ok
+    assert K.check(1) == {:error, {:refusal, %{out: "no"}}}
+    assert K.check(2) == {:error, :divide_by_zero}
+    assert K.check(3) == {:error, :bare}
+    assert K.parse("42") == {:ok, 42}
+    assert K.parse("x") == {:error, "not a number"}
+  end
+
+  test "traps raise without disturbing other callers" do
+    1..400
+    |> Task.async_stream(
+      fn n ->
+        if rem(n, 2) == 0 do
+          error = assert_raise ErlangError, fn -> K.unchecked_divide(n, 0) end
+          assert {:blood_trap, code, message} = error.original
+          assert code > 0 and List.to_string(message) =~ "division"
+        else
+          assert K.unchecked_divide(n, 1) == n
+          assert K.divide(n, 0) == {:error, :divide_by_zero}
+        end
+      end,
+      max_concurrency: 16
+    )
+    |> Enum.each(&assert match?({:ok, _}, &1))
+
+    assert_raise ErlangError, fn -> K.at(<<1>>, 5) end
+    assert K.at(<<1>>, 0) == 1
+  end
+
+  test "packed arguments have a size limit" do
+    big = :binary.copy("x", 17 * 1024 * 1024)
+    assert K.count_byte(big, ?x) == byte_size(big)
+    assert byte_size(K.greet(big)) == byte_size(big) + 6
+    badarg(fn -> K.id_index(%{big => []}) end)
+  end
+
+  test "docs and specs come from the Blood source" do
+    {K, binary, _} = :code.get_object_code(K)
+    {:ok, {_, [{~c"Docs", docs}]}} = :beam_lib.chunks(binary, [~c"Docs"])
+    {:docs_v1, _, _, _, _, _, entries} = :erlang.binary_to_term(docs)
+    {_, _, _, %{"en" => doc}, _} = List.keyfind(entries, {:function, :count_byte, 2}, 0)
+    assert doc =~ "Counts how often `b` occurs"
+    assert doc =~ ~S(C:\path, #{not_interpolated})
+
+    {:ok, specs} = Code.Typespec.fetch_specs(binary)
+
+    spec = fn name, arity ->
+      [spec] = specs |> List.keyfind({name, arity}, 0) |> elem(1)
+      name |> Code.Typespec.spec_to_quoted(spec) |> Macro.to_string()
+    end
+
+    assert spec.(:count_byte, 2) == "count_byte(binary(), non_neg_integer()) :: non_neg_integer()"
+    assert spec.(:check, 1) =~ ":divide_by_zero"
+    assert spec.(:half, 1) == "half(non_neg_integer() | nil) :: non_neg_integer() | nil"
+  end
+end

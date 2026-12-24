@@ -1,9 +1,3 @@
-defmodule BloodNif.Hello do
-  use BloodNif, otp_app: :blood_nif, crate: "hello"
-  def count_byte(_, _), do: :erlang.nif_error(:unloaded)
-  def divide(_, _), do: :erlang.nif_error(:unloaded)
-end
-
 defmodule BloodNif.HelloTest do
   use ExUnit.Case
   import BloodNif.Hello
@@ -53,7 +47,7 @@ defmodule BloodNif.HelloTest do
   end
 
   test "hot upgrade and purge keep working" do
-    {module, binary, file} = compiled()
+    {module, binary, file} = :code.get_object_code(BloodNif.Hello)
 
     for _ <- 1..5 do
       assert {:module, ^module} = :code.load_binary(module, file, binary)
@@ -61,13 +55,5 @@ defmodule BloodNif.HelloTest do
       :code.purge(module)
       assert count_byte("banana", ?a) == 3
     end
-  end
-
-  # The module lives in this file, so there is no .beam on disk to reload.
-  defp compiled do
-    [source | _] = __ENV__.file |> File.read!() |> String.split("defmodule BloodNif.HelloTest")
-    Code.put_compiler_option(:ignore_module_conflict, true)
-    [{module, binary}] = Code.compile_string(source)
-    {module, binary, ~c"hello"}
   end
 end
