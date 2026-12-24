@@ -19,13 +19,22 @@ and run your tests.
 
 Windows is not supported.
 
-## Quick start
+## Installation
 
-`blood_nif` is not on Hex yet, so depend on a checkout:
+Add `blood_nif` to `mix.exs`. It is only needed while compiling:
 
 ```elixir
-{:blood_nif, path: "../blood_nif", runtime: false}
+def deps do
+  [{:blood_nif, "~> 0.1.0", runtime: false}]
+end
 ```
+
+Then install Blood 0.0.22 from its
+[releases](https://github.com/anomalyco/blood/releases/tag/v0.0.22) and put
+`blood` on `PATH`. The [changelog](CHANGELOG.md) lists what changed in each
+version.
+
+## Quick start
 
 Create `native/stats/package.blood`:
 
@@ -199,5 +208,6 @@ sh ci/release-gate.sh    # what still blocks a release
 `BLOOD_NIF_SANITIZE=address` builds your own NIF for AddressSanitizer. See
 `test/asan/asan.sh` for how to start the VM with it.
 
-[DESIGN.md](DESIGN.md) explains how it works, and `REVIEW.md` in the repository
+[DESIGN.md](DESIGN.md) explains how it works, and
+[REVIEW.md](https://github.com/dl-alexandre/blood_nif/blob/main/REVIEW.md)
 lists what was reviewed and what is still open.
