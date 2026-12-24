@@ -117,11 +117,11 @@ budget and `+sssdcpu 8192` are both tested.
 |---|---|
 | macOS arm64, OTP 28 | Full suite, ASan, smoke script, package consumer |
 | macOS arm64, OTP 27 and 29 | Full suite |
-| Linux arm64, Debian 13, OTP 27, clang 19 | Full suite, ASan, leaks, smoke script, demo release |
+| Linux arm64, Debian 13, OTP 27, clang 19 | Full suite, ASan, leaks, smoke script, package consumer |
 | Linux arm64, Alpine 3.25, OTP 28, clang 23 | Full suite, with Blood under `gcompat` |
 | Linux x86-64, Debian 13, OTP 27 | Full suite, under `qemu-user`. Three tests that compile needed more than the 60 second limit there and passed without it |
 | Local Hex registry on localhost | The demo resolved, compiled and passed with `blood_nif` as a Hex dependency |
-| `.github/workflows` | **Never run.** Only checked as YAML, and the scripts they call were run by hand |
+| `.github/workflows` | **Never run.** Only checked as YAML. The scripts they call were run by hand, except `ci/alpine.sh`, whose steps were run offline |
 
 The Linux runs used a temporary virtual machine without a network.
 
