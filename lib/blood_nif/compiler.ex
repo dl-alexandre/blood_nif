@@ -118,7 +118,10 @@ defmodule BloodNif.Compiler do
         config.module,
         config.shim,
         :erlang.system_info(:version),
-        System.get_env("BLOOD_CPU"),
+        Enum.map(
+          ~w(BLOOD_CPU BLOOD_CC BLOOD_RELEASE_CC BLOOD_LIBLLVM BLOOD_LLVM_DLL),
+          &System.get_env/1
+        ),
         sanitizer(),
         macos_version()
       })

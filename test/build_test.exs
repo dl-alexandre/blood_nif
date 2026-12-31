@@ -35,6 +35,19 @@ defmodule BloodNif.BuildTest do
     assert File.stat!(artifact).inode == inode
     refute Compiler.stale?(config, stamp)
 
+    # Switching between in-process libLLVM and a driver must not reuse a
+    # library built with the old compiler backend.
+    backend = System.get_env("BLOOD_RELEASE_CC")
+
+    try do
+      System.put_env("BLOOD_RELEASE_CC", if(backend == "libllvm", do: "clang", else: "libllvm"))
+      assert Compiler.stale?(config, stamp)
+    after
+      if backend,
+        do: System.put_env("BLOOD_RELEASE_CC", backend),
+        else: System.delete_env("BLOOD_RELEASE_CC")
+    end
+
     File.write!(
       Path.join(config.path, "src/more.blood"),
       "namespace tiny\n@derive(nif.Nif) pub fn two() -> u8 { 2 }\n"
