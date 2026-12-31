@@ -4,7 +4,7 @@ defmodule BloodNif.MixProject do
   # Only used while compiling a project that downloads a prebuilt NIF.
   def application, do: [extra_applications: [:crypto, :inets, :public_key, :ssl]]
 
-  @version "0.1.0"
+  @version "0.2.0"
   @source_url "https://github.com/dl-alexandre/blood_nif"
 
   def project do

@@ -5,10 +5,16 @@ Write NIFs in [Blood](https://blood-lang.org/) and call them from Elixir.
 **Experimental.** Blood is pre-alpha and promises no compatibility before 1.0.
 A NIF shares memory with the VM, so a faulty one can crash every process in it.
 
-You need Blood 0.0.29 and clang on `PATH`, and an OTP installation with
-`erl_nif.h`. Any other Blood version stops the build, because the format shared
-with it may have changed. Set `BLOOD_NIF_UNTESTED_BLOOD=1` to try one anyway,
-and run your tests.
+Source builds use Elixir 1.18 or newer, 64-bit OTP 27 or newer, Blood 0.0.29
+and the system linker (`ld`). On macOS install Xcode Command Line Tools. On
+Linux use GNU binutils and the development files for your system C library.
+The generated loader uses Blood and resolves the NIF API in the running VM.
+It needs no C shim or OTP development headers. The hand-written `shim:` option
+and the sanitizer tests still need clang and `erl_nif.h`.
+
+The compiler version is checked because the derive and packing formats can
+change. To try another version, set `BLOOD_NIF_UNTESTED_BLOOD=1` and run your
+tests. Rebuild native dependencies when upgrading from 0.1.0.
 
 | Platform | Blood 0.0.29 validation |
 |---|---|
@@ -26,7 +32,7 @@ Add `blood_nif` to `mix.exs`. It is only needed while compiling:
 
 ```elixir
 def deps do
-  [{:blood_nif, "~> 0.1.0", runtime: false}]
+  [{:blood_nif, "~> 0.2.0", runtime: false}]
 end
 ```
 
@@ -84,9 +90,6 @@ check` run directly in your package cannot find it: use `mix compile`.
 | `nif.NifIo` | dirty I/O | Work that mostly waits. |
 | `nif.NifFast` | an ordinary scheduler | Work bounded well under a millisecond. |
 
-In one measurement a trivial call took about 0.3 µs on an ordinary scheduler
-and 1.3 µs on a dirty one.
-
 ## Types
 
 | Blood | Elixir |
@@ -96,6 +99,11 @@ and 1.3 µs on a dirty one.
 | `bool` | `true`, `false` |
 | `str` | UTF-8 binary |
 | `[u8]`, `Vec<u8>` | binary. `[u8]` is borrowed without a copy |
+| `nif.Iodata` | `iodata()` argument. Read the flattened bytes through `.bytes` |
+| `nif.SubBinary` | binary result that shares its source where the VM allows |
+| `nif.LocalPid` | local pid, checked on input |
+| `nif.Term` | any Erlang term, passed through unchanged |
+| `nif.ExistingAtom` | existing atom selected by UTF-8 name, returned only |
 | `[T]`, `Vec<T>` | list |
 | `(A, B)`, `(A, B, C)` | tuple |
 | `Option<T>` | value or `nil` |
@@ -106,10 +114,51 @@ and 1.3 µs on a dirty one.
 | `()`, returned only | `:ok` |
 
 Structs and enums used in signatures need `@derive(bind.Pack)`. An enum used
-only as a failure does not. Atoms come only from names in your source.
+only as a failure does not. The only new atoms come from names in your source.
 
 Anything else, including recursive types and functions that are generic or need
 services, stops the build with the function and parameter named.
+
+### Working with BEAM values
+
+The five `nif.` types in the table go at the top level of a signature.
+
+```blood
+@derive(nif.Nif)
+pub fn byte_count(input: nif.Iodata) -> u64 { input.bytes.len() }
+
+@derive(nif.Nif)
+pub fn part(data: [u8], offset: u64, length: u64) -> nif.SubBinary {
+    nif.SubBinary { argument: 0, offset, length }
+}
+
+@derive(nif.Nif)
+pub fn choose(a: nif.Term, b: nif.Term, first: bool) -> nif.Term {
+    if first { a } else { b }
+}
+
+@derive(nif.Nif)
+pub fn local(pid: nif.LocalPid) -> nif.LocalPid { pid }
+
+@derive(nif.Nif)
+pub fn existing(name: str) -> nif.ExistingAtom {
+    nif.ExistingAtom { name: name.clone() }
+}
+```
+
+- Iodata follows Erlang rules. A binary, nested lists of bytes and binaries,
+  and a binary tail are valid. Invalid bytes, non-binary bitstrings and
+  improper tails such as `[1 | 2]` raise `ArgumentError`. Flattening may allocate.
+- `argument` counts from zero across the whole signature. It must select a
+  `[u8]`, `Vec<u8>` or `str` input. Offsets and lengths count bytes. A
+  zero-length slice at the end is valid. An invalid source or range raises
+  `ArgumentError`. The adapter calls `enif_make_sub_binary` without copying the
+  data. A small slice can keep a large parent binary alive.
+- A returned term or local pid selects an input of the same type from this
+  call. The VM owns the values. Blood cannot keep a raw term in a resource.
+  Locality does not imply that the process is alive.
+- An unknown atom raises `ArgumentError` without interning the name. Embedded
+  NUL bytes are significant.
 
 ## Errors
 
@@ -161,7 +210,8 @@ reference is collected. Return a resource on its own, not inside another type.
   owned leaks.
 - After a hot upgrade to a changed library, old references raise
   `{:blood_nif, :stale_resource}`.
-- A library holds at most 65,536 live values. The next raises
+- Blood has a 65,536-slot resource limit per library. Blood 0.0.29 reserves
+  slot zero, leaving 65,535 usable slots in a fresh image. A full table raises
   `{:blood_nif, :too_many_resources}`.
 
 ## Shipping prebuilt libraries
@@ -192,8 +242,9 @@ libraries built on Debian 13 need glibc 2.34.
 
 ## Writing the C yourself
 
-`shim: "shim.c"` links a C file from your package instead of generating one.
-You register the functions and write the Elixir stubs. See `test/native/hello`.
+With `shim: "shim.c"`, clang links your C file against Blood's archive and
+generated header. You register the functions and write the Elixir stubs.
+See `test/native/hello`.
 
 ## Development
 

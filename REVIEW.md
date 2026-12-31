@@ -1,6 +1,6 @@
 # Review log
 
-Findings per phase, what changed, and what is still open.
+The phase reports below describe 0.1.0. See the README for current platform results and DESIGN.md for the Blood loader in 0.2.0.
 
 ## Phase 1 (reviewed at 32c4e1d)
 
@@ -135,5 +135,5 @@ The other Linux runs used a temporary virtual machine without a network.
 ## Open
 
 Limits that need a change in Blood: stack overflow kills the VM, a trap leaks
-what the call owned, a library holds 65,536 live resources, and the packed
+what the call owned, the 65,536-slot table reserves slot zero, and the packed
 format has no version of its own.
