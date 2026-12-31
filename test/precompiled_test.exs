@@ -39,6 +39,9 @@ defmodule BloodNif.PrecompiledTest do
 
   defp message(fun), do: assert_raise(Mix.Error, fun).message
 
+  # Linux compiles the whole kitchen twice, once for the host and once for
+  # generic CPUs. A single cold build can exceed ExUnit's default timeout.
+  @tag timeout: 300_000
   @tag :tmp_dir
   test "package, checksum, install and refuse tampering", %{tmp_dir: dir} do
     url = "file://" <> dir
