@@ -170,6 +170,9 @@ defmodule BloodNif.Compiler do
     end
 
     check_version!(root)
+    # show --expanded only reports "no definition" when a derive refuses
+    # the signature. Surface the actual diagnostic and source location first.
+    blood!(config, root, ~w(check crate))
     names = config |> blood!(root, ~w(map crate --names --all --limit 1000000)) |> derived_names()
     if names == [], do: Mix.raise("#{config.path} has no function marked @derive(nif.Nif)")
 

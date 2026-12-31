@@ -64,11 +64,11 @@ defmodule BloodNif.ResourceTest do
   end
 
   @tag :new_vm
-  test "the 65,537th live resource is refused without corrupting existing ones" do
-    # Start with a fresh slot table and keep every reference live until after the failure.
+  test "a full 65,536-slot table refuses new resources without corrupting existing ones" do
+    # Blood reserves slot zero. Start with a fresh table and keep every reference live.
     code = """
     alias BloodNif.Vault
-    refs = for _ <- 1..65_536, do: Vault.counter()
+    refs = for _ <- 1..65_535, do: Vault.counter()
     try do
       Vault.counter()
       raise "expected the slot table to be full"
@@ -81,7 +81,7 @@ defmodule BloodNif.ResourceTest do
     """
 
     args = ["--erl", "+S 2:2", "-pa", Application.app_dir(:blood_nif, "ebin"), "-e", code]
-    assert {"65536", 0} = System.cmd("elixir", args, env: [{"ERL_FLAGS", nil}])
+    assert {"65535", 0} = System.cmd("elixir", args, env: [{"ERL_FLAGS", nil}])
   end
 
   test "a trap mid-update poisons that value and no other" do
@@ -133,7 +133,7 @@ defmodule BloodNif.ResourceTest do
     assert V.total(V.counter()) == 0
   end
 
-  # The slot table holds 65,536 values, so this fails unless collection frees them.
+  # This exceeds the 65,536-slot table unless collection frees the values.
   test "garbage collection frees values" do
     for _ <- 1..20 do
       Task.async(fn -> for _ <- 1..10_000, do: V.counter() end) |> Task.await(30_000)
