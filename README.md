@@ -19,7 +19,8 @@ in upstream Clang 23.1.0 through 23.1.6. For LLVM 23 builds use 23.1.8 or newer.
 
 - Linux needs GNU binutils and the development files for your C library.
   On glibc also install GCC's runtime development files (`crtbeginS.o` and
-  `crtendS.o`). On Alpine the Blood compiler needs `gcompat`.
+  `crtendS.o`). On Alpine 3.25 install `gcompat` for Blood and `llvm22-libs`
+  for its backend. Point `BLOOD_LIBLLVM` at `/usr/lib/libLLVM.so.22.1`.
 - On macOS install Xcode Command Line Tools for the linker and SDK.
 - The hand-written `shim:` option and sanitizer suite require Clang and
   `erl_nif.h`. A checksummed prebuilt library needs no compiler.
