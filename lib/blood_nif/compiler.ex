@@ -334,8 +334,11 @@ defmodule BloodNif.Compiler do
           INSERT AFTER .bss;
           """)
 
+          {start, finish} = linux_startup()
+
           ~w(-shared -Bsymbolic -z now -z noexecstack --version-script=exports.map
-             -T storage.ld -u nif_init) ++ [archive] ++ ~w(-ldl -lpthread -lm -lc)
+             -T storage.ld -u nif_init) ++
+            start ++ [archive] ++ ~w(-ldl -lpthread -lm -lc) ++ finish
 
         {{:unix, :darwin}, 8} ->
           sdk = run!("xcrun", ~w(--sdk macosx --show-sdk-path), config.stage) |> String.trim()
@@ -355,6 +358,29 @@ defmodule BloodNif.Compiler do
 
     run!("ld", flags ++ ["-o", lib], config.stage)
     lib
+  end
+
+  # Direct ld skips the compiler driver's shared-object startup files. glibc's
+  # atexit and pthread_atfork need their per-image __dso_handle. Never mix
+  # objects from different toolchains or pull glibc files into a musl image.
+  defp linux_startup do
+    [arch, libc] = String.split(BloodNif.Precompiled.target(), "-", parts: 2)
+
+    if libc == "linux-musl" do
+      {[], []}
+    else
+      pairs =
+        for first <- Path.wildcard("/usr/lib{,64}/gcc/#{arch}-*linux*/*/crtbeginS.o"),
+            not String.contains?(first, "musl"),
+            last = Path.join(Path.dirname(first), "crtendS.o"),
+            File.regular?(last),
+            do: {[first], [last]}
+
+      List.last(pairs) ||
+        Mix.raise(
+          "missing crtbeginS.o and crtendS.o for #{arch}, install the GCC runtime development files"
+        )
+    end
   end
 
   defp link!(config, source, archive) do
