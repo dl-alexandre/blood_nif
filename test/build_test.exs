@@ -58,6 +58,29 @@ defmodule BloodNif.BuildTest do
     refute File.exists?(config.out)
   end
 
+  test "generated NIFs build without a C compiler", %{tmp_dir: dir} do
+    config = config(dir, "@derive(nif.Nif) pub fn one() -> u8 { 1 }\n")
+    bin = Path.join(dir, "bin")
+    File.mkdir_p!(bin)
+
+    for tool <- ["clang", "cc", "gcc"] do
+      file = Path.join(bin, tool)
+      File.write!(file, "#!/bin/sh\nexit 97\n")
+      File.chmod!(file, 0o755)
+    end
+
+    path = System.get_env("PATH")
+    System.put_env("PATH", bin <> ":" <> path)
+
+    try do
+      {library, _} = Compiler.build!(config)
+      assert File.regular?(Path.join(config.out, library <> ".so"))
+      assert Path.wildcard(Path.join(config.stage, "**/*.{c,h}")) == []
+    after
+      System.put_env("PATH", path)
+    end
+  end
+
   test "generic functions, services and unsupported types are refused", %{tmp_dir: dir} do
     config = config(dir, "@derive(nif.Nif) pub fn f(x: Set<u8>) { }\n")
 

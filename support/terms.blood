@@ -1,0 +1,341 @@
+namespace blood_nif_calls
+
+// ErlNifBinary and ErlNifMapIterator from erl_nif.h (LP64).
+@repr(C) @derive(Copy)
+struct Binary { size: u64, data: u64, internal: u64, spare1: u64, spare2: u64 }
+@repr(C) @derive(Copy)
+struct Iterator { words: [u64; 7] }
+
+extern service Beam {
+    fn badarg(env: u64) -> u64 = "enif_make_badarg"
+    fn raise_error(env: u64, error: u64) -> u64 = "enif_raise_exception"
+    fn atom(env: u64, name: std.ffi.CStr) -> u64 = "enif_make_atom"
+    fn string(env: u64, text: u64, encoding: i32) -> u64 = "enif_make_string"
+    fn trap_code() -> i32 = "blood_last_trap_code"
+    fn trap_msg() -> u64 = "blood_last_trap_msg"
+    fn get_uint(env: u64, term: u64, mut value: u64) -> i32 = "enif_get_ulong"
+    fn get_int(env: u64, term: u64, mut value: i64) -> i32 = "enif_get_long"
+    fn get_float(env: u64, term: u64, mut value: f64) -> i32 = "enif_get_double"
+    fn uint(env: u64, value: u64) -> u64 = "enif_make_ulong"
+    fn sint(env: u64, value: i64) -> u64 = "enif_make_long"
+    fn float_term(env: u64, value: f64) -> u64 = "enif_make_double"
+    fn inspect_binary(env: u64, term: u64, mut bin: Binary) -> i32 = "enif_inspect_binary"
+    fn new_binary(env: u64, size: u64, mut term: u64) -> u64 = "enif_make_new_binary"
+    fn copy(dst: u64, src: [u8]) -> u64 = "memcpy"
+    fn get_tuple(env: u64, term: u64, mut arity: i32, mut items: u64) -> i32 = "enif_get_tuple"
+    fn get_length(env: u64, term: u64, mut length: u32) -> i32 = "enif_get_list_length"
+    fn cell(env: u64, term: u64, mut head: u64, mut tail: u64) -> i32 = "enif_get_list_cell"
+    fn tuple(env: u64, @ptr items: [u64], size: u32) -> u64 = "enif_make_tuple_from_array"
+    fn list(env: u64, @ptr items: [u64], size: u32) -> u64 = "enif_make_list_from_array"
+    fn get_size(env: u64, term: u64, mut size: u64) -> i32 = "enif_get_map_size"
+    fn get_field(env: u64, term: u64, key: u64, mut value: u64) -> i32 = "enif_get_map_value"
+    fn iterator(env: u64, term: u64, mut it: Iterator, start: i32) -> i32 = "enif_map_iterator_create"
+    fn next(env: u64, mut it: Iterator) -> i32 = "enif_map_iterator_next"
+    fn pair(env: u64, mut it: Iterator, mut key: u64, mut value: u64) -> i32 = "enif_map_iterator_get_pair"
+    fn destroy(env: u64, mut it: Iterator) = "enif_map_iterator_destroy"
+    fn compare(left: u64, right: u64) -> i32 = "enif_compare"
+    fn map(env: u64, @ptr keys: [u64], @ptr values: [u64], size: u64, mut term: u64) -> i32 = "enif_make_map_from_arrays"
+    fn allocate(size: u64) -> u64 = "enif_alloc"
+    fn free(ptr: u64) = "enif_free"
+    fn private_data(env: u64) -> u64 = "enif_priv_data"
+    fn open_type(env: u64, module: u64, name: std.ffi.CStr, dtor: u64, flags: i32, tried: u64) -> u64 = "enif_open_resource_type"
+    fn allocate_resource(kind: u64, size: u64) -> u64 = "enif_alloc_resource"
+    fn release(obj: u64) = "enif_release_resource"
+    fn resource(env: u64, obj: u64) -> u64 = "enif_make_resource"
+    fn get_resource(env: u64, term: u64, kind: u64, mut ptr: u64) -> i32 = "enif_get_resource"
+    fn mutex(name: std.ffi.CStr) -> u64 = "enif_mutex_create"
+    fn destroy_mutex(lock: u64) = "enif_mutex_destroy"
+    fn lock(mutex: u64) = "enif_mutex_lock"
+    fn unlock(mutex: u64) = "enif_mutex_unlock"
+    @indirect fn drop_box(fp: u64, raw: u64)
+    @indirect fn retire_box(fp: u64, raw: u64) -> u32
+}
+
+enum Problem { Badarg, Poisoned, Stale, Exhausted, NonFinite, MalformedResult }
+
+fn error_term(env: u64, p: Problem) -> u64 needs { Beam } {
+    let reason = match p {
+        .Badarg => return Beam.badarg(env)
+        .Poisoned => Beam.atom(env, c"poisoned_resource")
+        .Stale => Beam.atom(env, c"stale_resource")
+        .Exhausted => Beam.atom(env, c"too_many_resources")
+        .NonFinite => Beam.atom(env, c"non_finite_float")
+        .MalformedResult => Beam.atom(env, c"malformed_result")
+    }
+    Beam.raise_error(env, Beam.tuple(env, [Beam.atom(env, c"blood_nif"), reason], 2))
+}
+
+fn trap_term(env: u64, code: i32) -> u64 needs { Beam } {
+    let message = Beam.string(env, Beam.trap_msg(), 1)
+    Beam.tuple(env, [Beam.atom(env, c"blood_trap"), Beam.sint(env, code.to_i64()), message], 3)
+}
+
+fn binary(env: u64, term: u64) -> Binary needs { Beam } fails { Problem } {
+    let b = Binary { size: 0, data: 0, internal: 0, spare1: 0, spare2: 0 }
+    if Beam.inspect_binary(env, term, mut b) == 0 { fail Problem.Badarg }
+    b
+}
+
+@derive(Copy)
+enum Kind {
+    Invalid, Unit, Bool, Byte, Unsigned(u64), Signed(i64, i64), F32, F64, Binary,
+    Option(u32), List(u32), Map(u32, u32), Tuple(u64), Struct(u64), Enum(u64),
+    Result(u32, u32), Box(u64)
+}
+
+fn resource_index(id: u32) -> u64 {
+    if kind(id) is .Box(index) { index } else { std.u64.MAX }
+}
+
+// Recursion follows the non-recursive schema, never the incoming term.
+// Scalar and length encoding are Blood's own bind.Pack implementation.
+fn encode(env: u64, term: u64, id: u32, mut out: buf<u8>) needs { std.Unsafe, Beam } fails { Problem } {
+    match kind(id) {
+        .Bool => {
+            let yes = term == Beam.atom(env, c"true")
+            if !yes && term != Beam.atom(env, c"false") { fail Problem.Badarg }
+            bind.Pack.pack(yes, mut out)
+        }
+        .Byte => {
+            let x = 0u64
+            if Beam.get_uint(env, term, mut x) == 0 || x > 255 { fail Problem.Badarg }
+            out.push(x.to_u8())
+        }
+        .Unsigned(max) => {
+            let x = 0u64
+            if Beam.get_uint(env, term, mut x) == 0 || x > max { fail Problem.Badarg }
+            bind.Pack.pack(x, mut out)
+        }
+        .Signed(lo, hi) => {
+            let x = 0i64
+            if Beam.get_int(env, term, mut x) == 0 || x < lo || x > hi { fail Problem.Badarg }
+            bind.Pack.pack(x, mut out)
+        }
+        .F32 => {
+            let x: f64 = 0.0
+            if Beam.get_float(env, term, mut x) == 0 || !x.to_f32().is_finite() { fail Problem.Badarg }
+            bind.Pack.pack(x.to_f32(), mut out)
+        }
+        .F64 => {
+            let x: f64 = 0.0
+            if Beam.get_float(env, term, mut x) == 0 { fail Problem.Badarg }
+            bind.Pack.pack(x, mut out)
+        }
+        .Binary => {
+            let b = binary(env, term)?
+            bind.Pack.pack(b.size, mut out)
+            if out.len() > bind.MAX_PACK_BYTES || b.size > bind.MAX_PACK_BYTES - out.len() { fail Problem.Badarg }
+            out.reserve(b.size)
+            let src = std.ffi.Ptr.from_raw<u8>(b.data)
+            for i in 0..b.size { out.push(src.read_at(i)) }
+        }
+        .Option(inner) => {
+            let some = term != Beam.atom(env, c"nil")
+            bind.Pack.pack(some, mut out)
+            if some { encode(env, term, inner, mut out)? }
+        }
+        .List(inner) => {
+            let n = 0u32
+            if Beam.get_length(env, term, mut n) == 0 || n.to_u64() > bind.MAX_PACK_BYTES { fail Problem.Badarg }
+            bind.Pack.pack(n, mut out)
+            let rest = term
+            for _ in 0..n.to_u64() {
+                let head = 0u64
+                let tail = 0u64
+                if Beam.cell(env, rest, mut head, mut tail) == 0 { fail Problem.Badarg }
+                encode(env, head, inner, mut out)?
+                rest = tail
+            }
+        }
+        .Map(key, value) => {
+            let pairs = map_entries(env, term)?
+            bind.Pack.pack(pairs.len(), mut out)
+            for (k, v) in pairs {
+                encode(env, k, key, mut out)?
+                encode(env, v, value, mut out)?
+            }
+        }
+        .Tuple(count) => {
+            let n = 0i32
+            let ptr = 0u64
+            if Beam.get_tuple(env, term, mut n, mut ptr) == 0 || n.to_u64() != count { fail Problem.Badarg }
+            encode_tuple(env, std.ffi.Ptr.from_raw<u64>(ptr), id, count, mut out)?
+        }
+        .Struct(count) => {
+            for i in 0..count {
+                let x = 0u64
+                if Beam.get_field(env, term, label(env, id, i), mut x) == 0 { fail Problem.Badarg }
+                encode(env, x, child(id, i), mut out)?
+            }
+        }
+        .Enum(count) => encode_enum(env, term, id, count, mut out)?
+        _ => fail Problem.Badarg
+    }
+    if out.len() > bind.MAX_PACK_BYTES { fail Problem.Badarg }
+}
+
+fn encode_tuple(env: u64, items: std.ffi.Ptr<u64>, id: u32, n: u64, mut out: buf<u8>) needs { std.Unsafe, Beam } fails { Problem } {
+    for i in 0..n { encode(env, items.read_at(i), child(id, i), mut out)? }
+}
+
+fn encode_enum(env: u64, term: u64, id: u32, count: u64, mut out: buf<u8>) needs { std.Unsafe, Beam } fails { Problem } {
+    let n = 0i32
+    let ptr = 0u64
+    let tuple = Beam.get_tuple(env, term, mut n, mut ptr) != 0
+    if tuple && n < 1 { fail Problem.Badarg }
+    let items = std.ffi.Ptr.from_raw<u64>(ptr)
+    let arity = n.to_u64()
+    let tag = if tuple { items.read() } else { term }
+    for i in 0..count {
+        if tag == label(env, id, i) {
+            bind.Pack.pack(i, mut out)
+            let payload = child(id, i)
+            match kind(payload) {
+                .Unit if !tuple => {}
+                .Struct(_) if tuple && n == 2 => encode(env, items.read_at(1), payload, mut out)?
+                .Tuple(width) if tuple && arity == width + 1 => encode_tuple(env, items.add(1), payload, width, mut out)?
+                _ => fail Problem.Badarg
+            }
+            return
+        }
+    }
+    fail Problem.Badarg
+}
+
+fn map_entries(env: u64, term: u64) -> Vec<(u64, u64)> needs { Beam } fails { Problem } {
+    let count = 0u64
+    if Beam.get_size(env, term, mut count) == 0 || count > bind.MAX_PACK_BYTES / 2 { fail Problem.Badarg }
+    let pairs: Vec<(u64, u64)> = Vec.with_capacity(count)
+    if count == 0 { return pairs }
+    let it = Iterator { words: [0, 0, 0, 0, 0, 0, 0] }
+    if Beam.iterator(env, term, mut it, 1) == 0 { fail Problem.Badarg }
+    for _ in 0..count {
+        let k = 0u64
+        let v = 0u64
+        if Beam.pair(env, mut it, mut k, mut v) == 0 { break }
+        pairs.push((k, v))
+        let _ = Beam.next(env, mut it)
+    }
+    Beam.destroy(env, mut it)
+    if pairs.len() != count { fail Problem.Badarg }
+    // Term order agrees with bind.Pack for integer and string keys.
+    pairs.sort_unstable_by { a, b => Beam.compare(a.0, b.0).cmp(0i32) }
+    pairs
+}
+
+fn result_term(env: u64, id: u32, data: [u8]) -> u64 needs { std.Unsafe, Beam, Loader, Calls } fails { Problem } {
+    try {
+        let r = bind.reader_with_limit(data, data.len())?
+        let term = decode(env, id, data, mut r)?
+        bind.finished(data, r)?
+        term
+    } catch {
+        std.Malformed { .. } | bind.TooLarge { .. } => fail Problem.MalformedResult
+        _ => ?
+    }
+}
+
+fn finite(env: u64, x: f64) -> u64 needs { Beam } fails { Problem } {
+    if !x.is_finite() { fail Problem.NonFinite }
+    Beam.float_term(env, x)
+}
+
+fn make_map(env: u64, keys: [u64], values: [u64]) -> u64 needs { Beam } fails { Problem } {
+    let term = 0u64
+    if Beam.map(env, keys, values, keys.len(), mut term) == 0 { fail Problem.MalformedResult }
+    term
+}
+
+fn decode(env: u64, id: u32, data: [u8], mut r: bind.Reader) -> u64 needs { std.Unsafe, Beam, Loader, Calls } fails { std.Malformed, Problem } {
+    match kind(id) {
+        .Unit => Beam.atom(env, c"ok")
+        .Bool => {
+            let value: bool = bind.Pack.unpack(data, mut r)?
+            if value { Beam.atom(env, c"true") } else { Beam.atom(env, c"false") }
+        }
+        .Byte => Beam.uint(env, bind.byte(data, mut r)?.to_u64())
+        .Unsigned(max) => Beam.uint(env, bind.unsigned(data, mut r, max)?)
+        .Signed(lo, hi) => {
+            let x: i64 = bind.Pack.unpack(data, mut r)?
+            if x < lo || x > hi { fail Problem.MalformedResult }
+            Beam.sint(env, x)
+        }
+        .F32 => {
+            let x: f32 = bind.Pack.unpack(data, mut r)?
+            finite(env, x.to_f64())?
+        }
+        .F64 => finite(env, bind.Pack.unpack(data, mut r)?)?
+        .Binary => {
+            let n: u64 = bind.Pack.unpack(data, mut r)?
+            if n > data.len() - r.at { fail Problem.MalformedResult }
+            let term = 0u64
+            let ptr = Beam.new_binary(env, n, mut term)
+            if n > 0 {
+                if ptr == 0 { fail Problem.MalformedResult }
+                let _ = Beam.copy(ptr, data[r.at..r.at+n])
+                r.at += n
+            }
+            term
+        }
+        .Option(inner) => {
+            let some: bool = bind.Pack.unpack(data, mut r)?
+            if some { decode(env, inner, data, mut r)? } else { Beam.atom(env, c"nil") }
+        }
+        .List(inner) => {
+            let count: u64 = bind.Pack.unpack(data, mut r)?
+            if count > data.len() - r.at || count > 0xffffffffu64 { fail Problem.MalformedResult }
+            let items = Vec.with_capacity<u64>(count)
+            for _ in 0..count { items.push(decode(env, inner, data, mut r)?) }
+            Beam.list(env, items, count.to_u32())
+        }
+        .Map(k, v) => {
+            let n: u64 = bind.Pack.unpack(data, mut r)?
+            if n > (data.len() - r.at) / 2 { fail Problem.MalformedResult }
+            let keys = Vec.with_capacity<u64>(n)
+            let values = Vec.with_capacity<u64>(n)
+            for _ in 0..n {
+                keys.push(decode(env, k, data, mut r)?)
+                values.push(decode(env, v, data, mut r)?)
+            }
+            make_map(env, keys, values)?
+        }
+        .Tuple(n) => {
+            let items = Vec.with_capacity<u64>(n)
+            for i in 0..n { items.push(decode(env, child(id, i), data, mut r)?) }
+            Beam.tuple(env, items, n.to_u32())
+        }
+        .Struct(n) => {
+            let keys = Vec.with_capacity<u64>(n)
+            let values = Vec.with_capacity<u64>(n)
+            for i in 0..n {
+                keys.push(label(env, id, i))
+                values.push(decode(env, child(id, i), data, mut r)?)
+            }
+            make_map(env, keys, values)?
+        }
+        .Enum(n) => {
+            let i: u64 = bind.Pack.unpack(data, mut r)?
+            if i >= n { fail Problem.MalformedResult }
+            let tag = label(env, id, i)
+            let payload = child(id, i)
+            match kind(payload) {
+                .Unit => tag
+                .Struct(_) => Beam.tuple(env, [tag, decode(env, payload, data, mut r)?], 2)
+                .Tuple(width) => {
+                    let items: Vec<u64> = [tag]
+                    for j in 0..width { items.push(decode(env, child(payload, j), data, mut r)?) }
+                    Beam.tuple(env, items, items.len().to_u32())
+                }
+                _ => fail Problem.MalformedResult
+            }
+        }
+        .Result(ok, error) => {
+            let failed: bool = bind.Pack.unpack(data, mut r)?
+            let tag = if failed { Beam.atom(env, c"error") } else { Beam.atom(env, c"ok") }
+            let inner = if failed { error } else { ok }
+            Beam.tuple(env, [tag, decode(env, inner, data, mut r)?], 2)
+        }
+        .Box(index) => make_resource(env, index, bind.Pack.unpack(data, mut r)?)?
+        .Invalid => fail Problem.MalformedResult
+    }
+}

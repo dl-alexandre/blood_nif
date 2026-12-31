@@ -1,4 +1,4 @@
-# Runs the suite with AddressSanitizer in the Blood code, the generated C and the runtime.
+# Runs the suite with AddressSanitizer in the Blood code, the optional shim and the runtime.
 # Run from the repository root. Pass test files to run only those.
 set -e
 export BLOOD_NIF_SANITIZE=address MIX_ENV=test MIX_BUILD_PATH="${MIX_BUILD_PATH:-$PWD/_build/asan}"

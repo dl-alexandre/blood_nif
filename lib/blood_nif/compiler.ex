@@ -5,7 +5,7 @@ defmodule BloodNif.Compiler do
   alias BloodNif.{Codegen, Descriptor}
 
   @support Path.expand("../../support", __DIR__)
-  @sources ~w(nif/package.blood nif/src/nif.blood bnif.h)
+  @sources ~w(nif/package.blood nif/src/nif.blood loader.blood terms.blood resources.blood)
   for file <- @sources, do: @external_resource(Path.join(@support, file))
   # Embedded, so a dependency needs nothing but its compiled modules.
   @support_files Map.new(@sources, &{&1, File.read!(Path.join(@support, &1))})
@@ -141,14 +141,22 @@ defmodule BloodNif.Compiler do
     write!(
       root,
       "workspace.blood",
-      ~s(Workspace { members: ["nif", "crate", "describe", "calls"] }\n)
+      ~s(Workspace { members: ["nif", "crate", "calls"] }\n)
     )
 
     write!(root, "nif/package.blood", @support_files["nif/package.blood"])
     write!(root, "nif/src/nif.blood", @support_files["nif/src/nif.blood"])
-    write_package!(root, "describe", package, "")
-    write!(root, "describe/src/main.blood", Codegen.describe_source([]))
-    write_package!(root, "calls", package, ~s(ffi: Ffi { symbols: ["bnif_*"] }, ))
+
+    write!(root, "calls/package.blood", """
+    Package {
+        name: "blood_nif_calls",
+        ffi: Ffi { symbols: ["nif_init", "bnif_*", "blood_last_trap_*", "enif_*",
+                              "dladdr", "dlopen", "pthread_once", "memcpy", "@indirect"] },
+        deps: [Dep { name: "#{package}" }, Dep { name: "nif" }]
+    }
+    """)
+
+    File.rm_rf!(Path.join(root, "calls/src"))
     write!(root, "calls/src/calls.blood", "namespace blood_nif_calls\n")
 
     crate = Path.join(root, "crate")
@@ -163,39 +171,35 @@ defmodule BloodNif.Compiler do
     check_version!(root)
     names = config |> blood!(root, ~w(map crate --names --all --limit 1000000)) |> derived_names()
     if names == [], do: Mix.raise("#{config.path} has no function marked @derive(nif.Nif)")
-    write!(root, "describe/src/main.blood", Codegen.describe_source(names))
 
-    exe = Path.join(config.stage, "describe")
-    blood!(config, root, ["build", "blood_nif_describe.main", "--dev", "-o", exe])
-    descriptor = exe |> run!([], root) |> Descriptor.parse!()
+    descriptor =
+      names
+      |> Enum.chunk_every(128)
+      |> Enum.map(fn batch ->
+        blood!(config, root, ["--json", "show", "--expanded" | batch])
+        |> JSON.decode!()
+        |> descriptors!()
+      end)
+      |> IO.iodata_to_binary()
+      |> Descriptor.parse!()
 
     if descriptor.functions == [],
       do: Mix.raise("#{config.path} has no function marked @derive(nif.Nif)")
 
-    write!(root, "calls/src/calls.blood", Codegen.blood_source(descriptor))
-    header = "#{config.crate}.h"
+    for name <- ~w(loader.blood terms.blood resources.blood) do
+      write!(root, "calls/src/#{name}", @support_files[name])
+    end
+
+    write!(root, "calls/src/calls.blood", Codegen.blood_source(descriptor, config.module))
     archive = Path.join(config.stage, "lib#{config.crate}.a")
 
     blood!(
       config,
       root,
-      [
-        "build" | sanitizer_flags()
-      ] ++
-        [
-          "blood_nif_calls",
-          "--emit",
-          "staticlib",
-          "--emit-header",
-          Path.join(config.stage, header),
-          "-o",
-          archive
-        ]
+      ["build", "blood_nif_calls", "--emit", "staticlib", "-o", archive] ++ sanitizer_flags()
     )
 
-    write!(config.stage, "bnif.h", @support_files["bnif.h"])
-    write!(config.stage, "nif.c", Codegen.c_source(descriptor, config.module, header))
-    {Codegen.stubs(descriptor), link!(config, Path.join(config.stage, "nif.c"), archive)}
+    {Codegen.stubs(descriptor), link_blood!(config, archive, length(descriptor.functions))}
   end
 
   # A hand-written C file registers its own functions, so there is nothing to describe.
@@ -223,10 +227,22 @@ defmodule BloodNif.Compiler do
     {[], link!(config, Path.join(config.path, config.shim), archive)}
   end
 
-  defp write_package!(root, name, package, extra) do
-    write!(root, "#{name}/package.blood", """
-    Package { name: "blood_nif_#{name}", #{extra}deps: [Dep { name: "#{package}" }, Dep { name: "nif" }] }
-    """)
+  # The derives emit one hex literal each. Reading their expansion needs neither a
+  # second executable nor a parser for Blood string escapes or interpolation.
+  defp descriptors!(%{"items" => items}) do
+    Enum.map(items, fn
+      %{"items" => [_] = nested} ->
+        descriptors!(%{"items" => nested})
+
+      %{"source" => source} when is_binary(source) ->
+        case Regex.scan(~r/^\s*"([0-9a-f]+)"\s*$/m, source) do
+          [[_, hex]] -> Base.decode16!(hex, case: :lower)
+          _ -> Mix.raise("invalid Blood NIF descriptor expansion")
+        end
+
+      _ ->
+        Mix.raise("could not expand Blood NIF derive")
+    end)
   end
 
   defp write!(root, name, content) do
@@ -244,7 +260,11 @@ defmodule BloodNif.Compiler do
 
   @derived ~r/^(.+)\.(Nif|NifIo|NifFast|Resource)_for_(\w+)$/m
   defp derived_names(text),
-    do: for([_, owner, trait, short] <- Regex.scan(@derived, text), do: {owner, trait, short})
+    do:
+      for(
+        [_, owner, trait, short] <- Regex.scan(@derived, text),
+        do: "#{owner}.#{trait}_for_#{short}"
+      )
 
   # Asked where the build runs, in case `blood` picks a toolchain by directory.
   defp check_version!(dir) do
@@ -291,6 +311,46 @@ defmodule BloodNif.Compiler do
       :os.type() == {:unix, :linux} -> ~w(-g -fsanitize=address -shared-libsan)
       true -> ~w(-g -fsanitize=address)
     end
+  end
+
+  # The dynamic loader resolves enif_* against the running emulator. Reserve
+  # writable, image-local storage for pthread_once, ErlNifEntry and ErlNifFunc[].
+  # No runtime allocator owns these tables, including across hot upgrades.
+  defp link_blood!(config, archive, count) do
+    lib = Path.join(config.stage, "#{config.crate}.so")
+    size = 16 + 96 + 32 * count
+
+    flags =
+      case {:os.type(), :erlang.system_info(:wordsize)} do
+        {{:unix, :linux}, 8} ->
+          write!(config.stage, "exports.map", "{ global: nif_init; local: *; };\n")
+
+          write!(config.stage, "storage.ld", """
+          SECTIONS { .bnif (NOLOAD) : ALIGN(8) { bnif_data = .; . += #{size}; } }
+          INSERT AFTER .bss;
+          """)
+
+          ~w(-shared -Bsymbolic -z now -z noexecstack --version-script=exports.map
+             -T storage.ld -u nif_init) ++ [archive] ++ ~w(-ldl -lpthread -lm -lc)
+
+        {{:unix, :darwin}, 8} ->
+          sdk = run!("xcrun", ~w(--sdk macosx --show-sdk-path), config.stage) |> String.trim()
+          # Darwin PTHREAD_ONCE_INIT, followed by the zeroed registration tables.
+          write!(config.stage, "storage", <<0x30B1BCBA::little-64, 0::size((size - 8) * 8)>>)
+          version = macos_version()
+
+          ~w(-bundle -arch arm64 -platform_version macos) ++
+            [version, version, "-syslibroot", sdk] ++
+            ~w(-lSystem -undefined dynamic_lookup -exported_symbol _nif_init -u _nif_init
+               -sectcreate __DATA __bnif storage -sectalign __DATA __bnif 8
+               -alias section$start$__DATA$__bnif _bnif_data) ++ [archive]
+
+        other ->
+          Mix.raise("blood_nif requires a supported 64-bit host, got #{inspect(other)}")
+      end
+
+    run!("ld", flags ++ ["-o", lib], config.stage)
+    lib
   end
 
   defp link!(config, source, archive) do

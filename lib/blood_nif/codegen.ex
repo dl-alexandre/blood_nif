@@ -1,10 +1,10 @@
 defmodule BloodNif.Codegen do
   @moduledoc false
-  # Turns a descriptor into the Blood export wrappers, the C adapters and the Elixir specs.
+  # Turns a descriptor into the Blood export wrappers, the BEAM adapters and the Elixir specs.
 
   import BloodNif.Descriptor, only: [atom_name: 1, resource?: 2]
 
-  # Statuses past every failure index. bnif.h defines the same values.
+  # Statuses past every failure index.
   @badarg "0xFFFFFF01u32"
   @poisoned "0xFFFFFF02u32"
   @exhausted "0xFFFFFF03u32"
@@ -21,27 +21,24 @@ defmodule BloodNif.Codegen do
 
   # ---- Blood ----
 
-  @doc "A program that prints the descriptor of every derived name."
-  def describe_source(names) do
-    pushes =
-      for {owner, trait, short} <- names do
-        if trait == "Resource",
-          do: "    out.push_str(nif.Resource.resource_decl(Option<#{owner}.#{short}>.None))\n",
-          else: "    out.push_str(#{owner}.#{trait}_for_#{short}())\n"
-      end
-
-    """
-    namespace blood_nif_describe
-    pub fn main() -> u8 needs { std.sys.Stdio } {
-        let out = std.bytes.Bytes.new()
-    #{pushes}    try { std.sys.Stdio.write_out(out)?; 0 } catch { std.sys.IoError { .. } => 1 }
-    }
-    """
-  end
-
   # A value is boxed as a vector of one. A trap takes the vector away and leaves the slot
   # claimed by its thread, so putting an empty one back is what lets the slot be freed.
-  def blood_source(d) do
+  def blood_source(d, module) do
+    {functions, types} =
+      Enum.map_reduce(d.functions, %{ids: %{}, rows: []}, fn f, types ->
+        {params, types} =
+          Enum.map_reduce(f.params, types, fn p, types ->
+            {id, types} = intern(d, p.type, types)
+            {{mode(d, p), id}, types}
+          end)
+
+        {result, types} = intern(d, f.result, types)
+        {fails, types} = Enum.map_reduce(f.fails, types, &intern(d, {:failure, &1}, &2))
+        {{f, params, result, fails}, types}
+      end)
+
+    indexed = Enum.with_index(functions)
+
     calls = d.functions |> Enum.with_index() |> Enum.map(fn {f, i} -> blood_call(d, f, i) end)
 
     drops =
@@ -60,12 +57,30 @@ defmodule BloodNif.Codegen do
         """
       end
 
+    pointers =
+      for {_, i} <- Enum.with_index(d.resources) do
+        """
+            @c_symbol("bnif_drop_#{i}") fn drop_#{i}() -> std.ffi.CFn<fn(u64) -> ()>
+            @c_symbol("bnif_retire_#{i}") fn retire_#{i}() -> std.ffi.CFn<fn(u64) -> u32>
+        """
+      end
+
     IO.iodata_to_binary([
       """
       namespace blood_nif_calls
 
-      extern service Host { fn emit(ctx: u64, status: u32, data: [u8]) = "bnif_emit"; }
+      extern service Calls {
+      #{Enum.map(indexed, &declarations/1)}#{pointers}}
+
+      fn module_name() -> u64 { c"#{module}".as_ptr() }
+
+      fn register_functions(table: std.ffi.MutPtr<Function>) -> i32 needs { std.Unsafe, Calls } {
+      #{Enum.map(indexed, &registration/1)}    #{length(indexed)}
+      }
       """,
+      resources(d.resources),
+      tables(d, Enum.reverse(types.rows)),
+      Enum.map(indexed, &callback/1),
       calls,
       drops
     ])
@@ -140,15 +155,16 @@ defmodule BloodNif.Codegen do
     #{run_body(d, f, "#{f.path}(#{call_args})")}}
 
     @export("bnif_call_#{i}")
-    pub fn bnif_call_#{i}(ctx: u64, args: [u8]#{direct}) -> u32 {
+    pub fn bnif_call_#{i}(env: u64, argv: u64, args: [u8]#{direct}) -> u64 {
         let out: buf<u8> = std.buf.new<u8>()
         let status: u32 = try {
             let r = bind.reader(args)?
     #{unpack}        bind.finished(args, r)?
     #{texts}        #{run}
         } catch { std.Malformed { .. } => #{@badarg}, bind.TooLarge { .. } => #{@badarg} }
-        provide { Host } { Host.emit(ctx, status, out.view_of()) }
-        status
+        provide { std.Unsafe, Beam, Loader, Calls } {
+            try { finish_#{i}(env, argv, status, out.view_of())? } catch { e => error_term(env, e) }
+        }
     }
     """
   end
@@ -240,64 +256,171 @@ defmodule BloodNif.Codegen do
   defp blood_type({:map, k, v}), do: "Map<#{blood_type(k)}, #{blood_type(v)}>"
   defp blood_type({:ref, path}), do: path
 
-  # ---- C ----
+  # The callback registered with BEAM invokes the user's function through a
+  # second exported ABI boundary. A Blood trap returns there with a sentinel.
+  defp callback({{f, params, result, fails}, i}) do
+    args =
+      for {{mode, id}, n} <- Enum.with_index(params) do
+        case mode do
+          :packed -> "encode(env, argv.read_at(#{n}), #{id}, mut packed)?"
+          :bytes -> "let b#{n} = binary(env, argv.read_at(#{n}))?"
+          :ref -> "let d#{n} = borrow(env, argv.read_at(#{n}), resource_index(#{id}), mut refs)?"
+        end
+      end
 
-  def c_source(d, module, header) do
-    {functions, types} =
-      Enum.map_reduce(d.functions, %{ids: %{}, rows: []}, fn f, types ->
-        {params, types} =
-          Enum.map_reduce(f.params, types, fn p, types ->
-            {id, types} = intern(d, p.type, types)
-            {{mode(d, p), id}, types}
-          end)
+    direct =
+      for {{mode, _}, n} <- Enum.with_index(params), mode != :packed do
+        if mode == :ref, do: ", d#{n}", else: ", b#{n}.data, b#{n}.size"
+      end
 
-        {result, types} = intern(d, f.result, types)
-        {fails, types} = Enum.map_reduce(f.fails, types, &intern(d, {:failure, &1}, &2))
-        {{f, params, result, fails}, types}
-      end)
+    """
+    @export("bnif_nif_#{i}")
+    pub fn nif_#{i}(env: u64, argc: i32, args: u64) -> u64 {
+        provide { std.Unsafe, Beam, Loader, Calls } {
+            if argc != #{length(params)} { return Beam.badarg(env) }
+            try { invoke_#{i}(env, std.ffi.Ptr.from_raw<u64>(args))? } catch { e => error_term(env, e) }
+        }
+    }
 
-    {resources, types} =
-      Enum.map_reduce(d.resources, types, fn path, types ->
-        {id, types} = intern(d, {:ref, path}, types)
-        {{path, id}, types}
-      end)
+    fn invoke_#{i}(env: u64, argv: std.ffi.Ptr<u64>) -> u64 needs { std.Unsafe, Beam, Loader, Calls } fails { Problem } {
+        let packed: buf<u8> = std.buf.new<u8>()
+        let refs = Vec.new<u64>()
+        #{Enum.join(args, "\n        ")}
+        if !lock_all(mut refs) { unlock_all(refs, false); fail Problem.Poisoned }
+        let returned = Calls.call_#{i}(env, argv.raw(), packed.view_of()#{direct})
+        let code = Beam.trap_code()
+        if code != 0 {
+            let error = trap_term(env, code)
+            unlock_all(refs, true)
+            return Beam.raise_error(env, error)
+        }
+        unlock_all(refs, false)
+        returned
+    }
 
-    rows = Enum.reverse(types.rows)
-    indexed = Enum.with_index(functions)
-
-    IO.iodata_to_binary([
-      """
-      /* Generated by blood_nif. Do not edit. */
-      /* For dladdr. Must come before the first system header, which Blood's header includes. */
-      #define _GNU_SOURCE
-      #include "#{header}"
-      #include "bnif.h"
-
-      """,
-      Enum.map(rows, &type_arrays/1),
-      table(
-        "const bnif_type bnif_types",
-        Enum.map(rows, &type_row/1),
-        "{0, 0, NULL, NULL, NULL}"
-      ),
-      "const int bnif_type_count = #{length(rows)};\n\n",
-      table(
-        "const bnif_resource_def bnif_resources",
-        for {{path, id}, i} <- Enum.with_index(resources) do
-          "{#{id}, \"blood_nif.v2.#{path}\", bnif_drop_#{i}, bnif_retire_#{i}}"
-        end,
-        "{0, NULL, NULL, NULL}"
-      ),
-      "const int bnif_resource_count = #{length(resources)};\n",
-      "ErlNifResourceType *bnif_resource_types[#{max(length(resources), 1)}];\n",
-      Enum.map(indexed, &c_call/1),
-      table("static ErlNifFunc functions", Enum.map(indexed, &c_entry/1), nil),
-      "\nERL_NIF_INIT(#{module}, functions, bnif_load, NULL, bnif_upgrade, NULL)\n"
-    ])
+    fn finish_#{i}(env: u64, argv: u64, status: u32, data: [u8]) -> u64 needs { std.Unsafe, Beam, Loader, Calls } fails { Problem } {
+        let id: u32 = match status {
+            0 => #{result}
+            #{for {id, status} <- Enum.with_index(fails, 1), do: "#{status} => #{id}\n            "}#{@badarg} => fail Problem.Badarg
+            #{@poisoned} => fail Problem.Poisoned
+            #{@exhausted} => fail Problem.Exhausted
+            _ => fail Problem.MalformedResult
+        }
+        let term = result_term(env, id, data)?
+        if status != 0 { return Beam.tuple(env, [Beam.atom(env, c"error"), term], 2) }
+        #{if fails != [] and f.result != :unit, do: ~s|Beam.tuple(env, [Beam.atom(env, c"ok"), term], 2)|, else: "term"}
+    }
+    """
   end
 
-  defp table(name, [], placeholder), do: "#{name}[] = {#{placeholder}};\n"
-  defp table(name, rows, _), do: "#{name}[] = {\n#{Enum.map(rows, &"    #{&1},\n")}};\n"
+  defp declarations({{_f, params, _, _}, i}) do
+    direct =
+      for {{mode, _}, n} <- Enum.with_index(params), mode != :packed do
+        if mode == :ref, do: ", d#{n}: u64", else: ", ptr#{n}: u64, size#{n}: u64"
+      end
+
+    """
+        @c_symbol("bnif_nif_#{i}") fn addr_#{i}() -> std.ffi.CFn<fn(u64, i32, u64) -> u64>
+        fn call_#{i}(env: u64, argv: u64, args: [u8]#{direct}) -> u64 = "bnif_call_#{i}"
+    """
+  end
+
+  defp registration({{f, params, _, _}, i}) do
+    flag = %{cpu: 1, io: 2, normal: 0}[f.schedule]
+
+    """
+        table.write_at(#{i}, Function { name: c"#{f.name}".as_ptr(), arity: #{length(params)}, pad: 0, callback: Calls.addr_#{i}().raw(), flags: #{flag}, reserved: 0 })
+    """
+  end
+
+  defp resources(paths) do
+    opens =
+      for {path, i} <- Enum.with_index(paths) do
+        """
+            let r#{i} = Beam.open_type(env, 0, c"blood_nif.v2.#{path}", Loader.dtor_addr().raw(), 3, 0)
+            if r#{i} == 0 { Beam.free(table); return 2i32 }
+            std.ffi.MutPtr.from_raw<u64>(table).write_at(#{i}, r#{i})
+        """
+      end
+
+    pairs =
+      for {_, i} <- Enum.with_index(paths),
+          do: "        #{i} => (Calls.drop_#{i}().raw(), Calls.retire_#{i}().raw())\n"
+
+    """
+    fn open_types(env: u64, data: u64) -> i32 needs { std.Unsafe, Loader, Beam } {
+        let table = Beam.allocate(#{max(length(paths), 1) * 8})
+        if table == 0 { return 1i32 }
+    #{opens}    std.ffi.MutPtr.from_raw<u64>(data).write(table)
+        0i32
+    }
+
+    fn resource_callbacks(index: u64) -> (u64, u64) needs { Calls } {
+        match index {
+    #{pairs}        _ => (0u64, 0u64)
+        }
+    }
+    """
+  end
+
+  defp tables(d, rows) do
+    kinds =
+      for row <- rows, do: "        #{row.id} => #{kind(d, row)}\n"
+
+    children =
+      for %{kids: [_ | _] = kids, id: id} <- rows do
+        "        #{id} => [#{Enum.map_join(kids, ", ", &"#{&1}u32")}][index]\n"
+      end
+
+    labels =
+      for %{names: names, id: id} <- rows, names != nil do
+        cases =
+          for {name, i} <- Enum.with_index(names), do: ~s|#{i} => Beam.atom(env, c"#{name}"), |
+
+        "        #{id} => match index { #{cases}_ => 0u64 }\n"
+      end
+
+    """
+    fn kind(id: u32) -> Kind {
+        match id {
+    #{kinds}        _ => .Invalid
+        }
+    }
+
+    fn child(id: u32, index: u64) -> u32 {
+        match id {
+    #{children}        _ => std.u32.MAX
+        }
+    }
+
+    fn label(env: u64, id: u32, index: u64) -> u64 needs { Beam } {
+        match id {
+    #{labels}        _ => 0u64
+        }
+    }
+    """
+  end
+
+  defp kind(_, %{kind: "U8"}), do: ".Byte"
+  defp kind(_, %{kind: "U64"}), do: ".Unsigned(std.u64.MAX)"
+  defp kind(_, %{kind: "I64"}), do: ".Signed(std.i64.MIN, std.i64.MAX)"
+
+  defp kind(_, %{kind: "U" <> bits}) when bits in ~w(16 32),
+    do: ".Unsigned(std.u#{bits}.MAX.to_u64())"
+
+  defp kind(_, %{kind: "I" <> bits}) when bits in ~w(8 16 32),
+    do: ".Signed(std.i#{bits}.MIN.to_i64(), std.i#{bits}.MAX.to_i64())"
+
+  defp kind(d, %{kind: "RESOURCE", names: nil, path: path}),
+    do: ".Box(#{Enum.find_index(d.resources, &(&1 == path))})"
+
+  defp kind(_, %{kind: kind, kids: kids}) when kind in ~w(STRUCT TUPLE ENUM),
+    do: ".#{String.capitalize(kind)}(#{length(kids)})"
+
+  defp kind(_, %{kind: kind, kids: []}), do: ".#{String.capitalize(kind)}"
+
+  defp kind(_, %{kind: kind, kids: kids}),
+    do: ".#{String.capitalize(kind)}(#{Enum.join(kids, ", ")})"
 
   defp intern(d, type, types) do
     if id = types.ids[type] do
@@ -306,7 +429,15 @@ defmodule BloodNif.Codegen do
       {kind, kids, names} = shape(d, type)
       {kids, types} = Enum.map_reduce(kids, types, &intern(d, &1, &2))
       id = length(types.rows)
-      row = %{id: id, kind: kind, kids: kids, names: names}
+
+      row = %{
+        id: id,
+        kind: kind,
+        kids: kids,
+        names: names,
+        path: if(kind == "RESOURCE", do: elem(type, 1))
+      }
+
       {id, %{ids: Map.put(types.ids, type, id), rows: [row | types.rows]}}
     end
   end
@@ -349,64 +480,6 @@ defmodule BloodNif.Codegen do
   defp payload(false, fields), do: {:fields, fields}
 
   defp short(path), do: path |> String.split(".") |> List.last()
-
-  defp type_arrays(%{kids: []}), do: []
-
-  defp type_arrays(row) do
-    names =
-      if row.names do
-        list = Enum.map_join(row.names, ", ", &inspect/1)
-        count = length(row.names)
-
-        "static const char *const names_#{row.id}[] = {#{list}};\nstatic ERL_NIF_TERM atoms_#{row.id}[#{count}];\n"
-      end
-
-    ["static const int kids_#{row.id}[] = {#{Enum.join(row.kids, ", ")}};\n", names || []]
-  end
-
-  defp type_row(%{kids: []} = row), do: "{BNIF_#{row.kind}, 0, NULL, NULL, NULL}"
-
-  defp type_row(row) do
-    names = if row.names, do: "names_#{row.id}, atoms_#{row.id}", else: "NULL, NULL"
-    "{BNIF_#{row.kind}, #{length(row.kids)}, kids_#{row.id}, #{names}}"
-  end
-
-  # Calling through the compiler's own header turns any ABI drift into a C error.
-  defp c_call({{f, params, result, fails}, i}) do
-    direct =
-      for {{mode, _}, n} <- Enum.with_index(params), mode != :packed do
-        if mode == :ref, do: ", d[#{n}].raw", else: ", d[#{n}].data, d[#{n}].size"
-      end
-
-    modes =
-      Enum.map(params, fn {mode, id} ->
-        "{BNIF_#{mode |> Atom.to_string() |> String.upcase()}, #{id}}"
-      end)
-
-    """
-
-    /* #{f.path} */
-    static uint32_t call_#{i}(uint64_t ctx, const unsigned char *args, size_t len, const bnif_direct *d) {
-        (void)d;
-        return bnif_call_#{i}(ctx, args, len#{direct});
-    }
-    static const bnif_param params_#{i}[] = {#{if modes == [], do: "{0, 0}", else: Enum.join(modes, ", ")}};
-    static const int fails_#{i}[] = {#{if fails == [], do: "0", else: Enum.join(fails, ", ")}};
-    static const bnif_fn fn_#{i} = {#{length(params)}, params_#{i}, #{result}, #{if fails == [], do: 0, else: 1}, #{length(fails)}, fails_#{i}, call_#{i}};
-    static ERL_NIF_TERM nif_#{i}(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[]) {
-        return bnif_invoke(env, argc, argv, &fn_#{i});
-    }
-    """
-  end
-
-  defp c_entry({{f, params, _, _}, i}) do
-    flag =
-      %{cpu: "ERL_NIF_DIRTY_JOB_CPU_BOUND", io: "ERL_NIF_DIRTY_JOB_IO_BOUND", normal: "0"}[
-        f.schedule
-      ]
-
-    "{\"#{f.name}\", #{length(params)}, nif_#{i}, #{flag}}"
-  end
 
   # ---- Elixir ----
 

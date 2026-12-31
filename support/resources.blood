@@ -1,0 +1,65 @@
+namespace blood_nif_calls
+
+// Layout must stay compatible with blood_nif.v2 from 0.1.0. A takeover can
+// destroy an old value, but only its pinned owner can drop the actual box.
+@repr(C) @derive(Copy)
+struct Resource { raw: u64, image: u64, drop_fn: u64, lock: u64, retire: u64 }
+
+@export("bnif_dtor")
+pub fn destroy(_env: u64, obj: u64) {
+    provide { std.Unsafe, Beam } {
+        let res = std.ffi.Ptr.from_raw<Resource>(obj).read()
+        if res.drop_fn != 0 { Beam.drop_box(res.drop_fn, res.raw) }
+        if res.lock != 0 { Beam.destroy_mutex(res.lock) }
+    }
+}
+
+fn resource_type(env: u64, index: u64) -> u64 needs { std.Unsafe, Beam } {
+    std.ffi.Ptr.from_raw<u64>(Beam.private_data(env)).read_at(index)
+}
+
+fn make_resource(env: u64, index: u64, raw: u64) -> u64 needs { std.Unsafe, Loader, Beam, Calls } fails { Problem } {
+    let (drop_fn, retire) = resource_callbacks(index)
+    let obj = Beam.allocate_resource(resource_type(env, index), std.mem.size_of<Resource>())
+    if obj == 0 { Beam.drop_box(drop_fn, raw); fail Problem.MalformedResult }
+    let lock = Beam.mutex(c"bnif_resource")
+    std.ffi.MutPtr.from_raw<Resource>(obj).write(Resource { raw, image: Loader.storage().raw(), drop_fn, lock, retire })
+    if lock == 0 { Beam.release(obj); fail Problem.MalformedResult }
+    let term = Beam.resource(env, obj)
+    Beam.release(obj)
+    term
+}
+
+fn borrow(env: u64, term: u64, index: u64, mut refs: Vec<u64>) -> u64 needs { std.Unsafe, Loader, Beam } fails { Problem } {
+    let ptr = 0u64
+    if Beam.get_resource(env, term, resource_type(env, index), mut ptr) == 0 { fail Problem.Badarg }
+    for other in refs { if other == ptr { fail Problem.Badarg } }
+    // Only immutable words may be read before taking the lock.
+    let words = std.ffi.Ptr.from_raw<u64>(ptr)
+    if words.read_at(1) != Loader.storage().raw() { fail Problem.Stale }
+    refs.push(ptr)
+    words.read()
+}
+
+fn lock_all(mut refs: Vec<u64>) -> bool needs { std.Unsafe, Beam } {
+    refs.sort()
+    let healthy = true
+    for ptr in refs {
+        let words = std.ffi.Ptr.from_raw<u64>(ptr)
+        Beam.lock(words.read_at(3))
+        if words.read_at(2) == 0 { healthy = false }
+    }
+    healthy
+}
+
+// A trap claims the slots of interrupted borrows. Retire them here, on the
+// trapping thread under the same locks. A zero drop pointer marks poison.
+fn unlock_all(refs: Vec<u64>, trapped: bool) needs { std.Unsafe, Beam } {
+    for ptr in refs {
+        let words = std.ffi.MutPtr.from_raw<u64>(ptr)
+        if trapped && Beam.retire_box(words.read_at(4), words.read()) != 0 {
+            words.write_at(2, 0u64)
+        }
+        Beam.unlock(words.read_at(3))
+    }
+}

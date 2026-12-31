@@ -1,0 +1,76 @@
+/// The 64-bit Unix ABI from erl_nif.h. Only nif_init is public in the linked image.
+/// Addresses in these records are words, including addresses of static c"..." literals.
+/// No arena-scoped CStr or pointer into a Blood owner is kept after a call.
+namespace blood_nif_calls
+
+@repr(C) @derive(Copy)
+struct Entry {
+    major: i32, minor: i32, name: u64, count: i32, pad: u32, functions: u64,
+    load: u64, reload: u64, upgrade: u64, unload: u64, variant: u64,
+    options: u32, reserved: u32, resource_init_size: u64, min_erts: u64
+}
+
+@repr(C) @derive(Copy)
+struct Function { name: u64, arity: u32, pad: u32, callback: u64, flags: u32, reserved: u32 }
+
+@repr(C) @derive(Copy)
+struct Image { path: u64, base: u64, symbol: u64, address: u64 }
+
+extern service Loader {
+    @c_symbol("bnif_data") fn storage() -> std.ffi.CFn<u64>
+    @c_symbol("bnif_register") fn register_addr() -> std.ffi.CFn<fn() -> ()>
+    @c_symbol("bnif_load") fn load_addr() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>
+    @c_symbol("bnif_upgrade") fn upgrade_addr() -> std.ffi.CFn<fn(u64, u64, u64, u64) -> i32>
+    @c_symbol("bnif_unload") fn unload_addr() -> std.ffi.CFn<fn(u64, u64) -> ()>
+    @c_symbol("bnif_dtor") fn dtor_addr() -> std.ffi.CFn<fn(u64, u64) -> ()>
+    fn once(state: u64, callback: u64) -> i32 = "pthread_once"
+    fn image(address: u64, mut info: Image) -> i32 = "dladdr"
+    fn pin(path: u64, flags: i32) -> u64 = "dlopen"
+}
+
+@export("nif_init")
+pub fn init() -> u64 {
+    provide { std.Unsafe, Loader } {
+        let base = Loader.storage().raw()
+        if std.mem.size_of<Entry>() != 96 || std.mem.size_of<Function>() != 32 { return 0u64 }
+        if Loader.once(base, Loader.register_addr().raw()) != 0 { return 0u64 }
+        let entry = std.ffi.Ptr.from_raw<Entry>(base + 16)
+        if entry.read().count > 0 { entry.raw() } else { 0u64 }
+    }
+}
+
+@export("bnif_register")
+pub fn register() {
+    provide { std.Unsafe, Loader, Calls } {
+        let base = Loader.storage().raw()
+        // Blood's thread-exit hooks can outlive a module purge. Never release this
+        // handle. RTLD_NOW | RTLD_NOLOAD | RTLD_NODELETE on Darwin and Linux.
+        let info = Image { path: 0, base: 0, symbol: 0, address: 0 }
+        let flags: i32 = if std.os.macos() { 0x92 } else { 0x1006 }
+        if Loader.image(base, mut info) == 0 || Loader.pin(info.path, flags) == 0 { return }
+        let table = std.ffi.MutPtr.from_raw<Function>(base + 112)
+        let count = register_functions(table)
+        let entry = Entry {
+            major: 2, minor: 17, name: module_name(), count, pad: 0, functions: table.raw(),
+            load: Loader.load_addr().raw(), reload: 0, upgrade: Loader.upgrade_addr().raw(),
+            unload: Loader.unload_addr().raw(), variant: c"beam.vanilla".as_ptr(),
+            options: 1, reserved: 0, resource_init_size: 40, min_erts: c"erts-14.0".as_ptr()
+        }
+        std.ffi.MutPtr.from_raw<Entry>(base + 16).write(entry)
+    }
+}
+
+@export("bnif_load")
+pub fn load(env: u64, data: u64, _info: u64) -> i32 {
+    provide { std.Unsafe, Loader, Beam } { open_types(env, data) }
+}
+
+@export("bnif_upgrade")
+pub fn upgrade(env: u64, data: u64, _old: u64, _info: u64) -> i32 {
+    provide { std.Unsafe, Loader, Beam } { open_types(env, data) }
+}
+
+@export("bnif_unload")
+pub fn unload(_env: u64, data: u64) {
+    provide { std.Unsafe, Beam } { if data != 0 { Beam.free(data) } }
+}

@@ -1,4 +1,4 @@
-# Fails if Blood code or the generated C leaks when nothing traps. Linux only, after asan.sh.
+# Fails if Blood code or the optional shim leaks when nothing traps. Linux only, after asan.sh.
 # The VM itself never frees everything, so only leaks allocated through our libraries count.
 set -e
 export BLOOD_NIF_SANITIZE=address MIX_ENV=test MIX_BUILD_PATH="${MIX_BUILD_PATH:-$PWD/_build/asan}"

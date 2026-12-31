@@ -10,7 +10,7 @@ defmodule BloodNif.Descriptor do
   @integers ~w(u8 u16 u32 u64 i8 i16 i32 i64)a
   @scalars ~w(unit bool f32 f64 str bytes binary)a ++ @integers
   @names Map.new(@scalars, &{Atom.to_string(&1), &1})
-  # bind.Pack implements pairs and triples, and the C side has 32 argument slots.
+  # bind.Pack implements pairs and triples, and the wrapper accepts up to 32 arguments.
   @max_items 32
 
   def parse!(text) do

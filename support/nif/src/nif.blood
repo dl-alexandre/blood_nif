@@ -130,7 +130,7 @@ priv fn describe_fn(s: std.meta.Schema, schedule: str) -> str fails { std.meta.R
 
 priv fn fn_plan(s: std.meta.Schema, schedule: str) -> std.meta.DerivePlan {
     try {
-        let text = describe_fn(s, schedule)?
+        let text = std.enc.hex_str(describe_fn(s, schedule)?)
         let b = std.meta.builder(s)
         let body = quote { $text }
         std.meta.define(b, [], std.meta.push_ty(mut b, std.meta.TyNode.Str), body)
@@ -151,7 +151,7 @@ pub fn derive_resource(s: std.meta.Schema) -> std.meta.DerivePlan {
     let info = std.meta.def_info(s, s.target)
     match info.shape {
         std.meta.DefShape.Struct { linear: false, .. } => {
-            let text = "resource\t${info.path}\n"
+            let text = std.enc.hex_str("resource\t${info.path}\n")
             let b = std.meta.builder(s)
             let body = quote { $text }
             std.meta.emit_one(b, "resource_decl", std.meta.OverflowMode.Default, body)
