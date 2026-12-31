@@ -6,11 +6,23 @@ Write NIFs in [Blood](https://blood-lang.org/) and call them from Elixir.
 A NIF shares memory with the VM, so a faulty one can crash every process in it.
 
 Source builds use Elixir 1.18 or newer, 64-bit OTP 27 or newer, Blood 0.0.29
-and the system linker (`ld`). On macOS install Xcode Command Line Tools. On
-Linux use GNU binutils and the development files for your system C library.
-The generated loader uses Blood and resolves the NIF API in the running VM.
-It needs no C shim or OTP development headers. The hand-written `shim:` option
-and the sanitizer tests still need clang and `erl_nif.h`.
+and the system linker (`ld`). The generated loader is written in Blood. It
+resolves the NIF API in the running VM and needs no C shim or OTP headers.
+
+For a **source build without Clang**, install the LLVM shared library
+(`libLLVM`, version 18 or newer). Blood uses it in process for native static
+libraries. If Blood cannot [find the library](https://github.com/anomalyco/blood/blob/v0.0.29/compiler/emit/libllvm/locate.blood),
+set `BLOOD_LIBLLVM` to its absolute path. If you have pinned a C compiler,
+select `libllvm` with `BLOOD_RELEASE_CC`. Without the library Blood falls
+back to Clang. Blood [warns about a compiler bug](https://github.com/anomalyco/blood/blob/v0.0.29/compiler/drive_core/toolchain/link_toolchain.blood#L677-L689)
+in upstream Clang 23.1.0 through 23.1.6. For LLVM 23 builds use 23.1.8 or newer.
+
+- Linux needs GNU binutils and the development files for your C library.
+  On glibc also install GCC's runtime development files (`crtbeginS.o` and
+  `crtendS.o`). On Alpine the Blood compiler needs `gcompat`.
+- On macOS install Xcode Command Line Tools for the linker and SDK.
+- The hand-written `shim:` option and sanitizer suite require Clang and
+  `erl_nif.h`. A checksummed prebuilt library needs no compiler.
 
 The compiler version is checked because the derive and packing formats can
 change. To try another version, set `BLOOD_NIF_UNTESTED_BLOOD=1` and run your
@@ -18,11 +30,11 @@ tests. Rebuild native dependencies when upgrading from 0.1.0.
 
 | Platform | Blood 0.0.29 validation |
 |---|---|
-| macOS arm64 | not yet rerun on 0.0.29 |
+| macOS arm64 | OTP 29.1.2, Elixir 1.20.5 |
 | Linux arm64, glibc | not yet rerun on 0.0.29 |
 | Linux arm64, musl | not yet rerun on 0.0.29 |
-| Linux x86-64, glibc | not yet rerun on 0.0.29 |
-| Linux x86-64, musl | not yet rerun on 0.0.29 |
+| Linux x86-64, glibc | glibc 2.44, OTP 29.2.1, Elixir 1.20.5 |
+| Linux x86-64, musl | Alpine 3.25.1, OTP 28.5.0.10, Elixir 1.20.5 |
 
 Windows is not supported.
 
@@ -174,10 +186,11 @@ pub fn existing(name: str) -> nif.ExistingAtom {
 
 ### Deep recursion
 
-**Stack overflow is not a trap: it kills the VM.** Scheduler stacks are small. A
-simple recursive function crashed somewhere between 2,000 and 10,000 levels on
-Linux arm64, and between 10,000 and 20,000 on macOS. If the depth depends on
-input, do one of these:
+**Stack overflow bypasses trap handling and kills the VM.** Scheduler stacks
+are small. In 0.1.0 tests a simple recursive function crashed between 2,000
+and 10,000 levels on Linux arm64 and between 10,000 and 20,000 on macOS.
+Those depths are not safe limits. If the depth depends on input, use one
+of these options:
 
 - Use a loop with your own `Vec` as the stack.
 - Give the function a budget. It then traps, which the VM survives:
@@ -189,9 +202,9 @@ input, do one of these:
 
   A step is not a call, so test that the limit traps before the stack runs out.
 - Start the VM with `+sssdcpu 8192` (and `+sssdio 8192` for `nif.NifIo`), the
-  largest stack it allows. The same function then passed a million levels. This
-  moves the limit and does not remove it. It does not
-  apply to `nif.NifFast`.
+  largest stack it allows. The 0.2.0 test runs 500,000 levels in a separate
+  VM. A larger stack still has a limit. These flags have no
+  effect on `nif.NifFast`.
 
 ## Resources
 
@@ -233,17 +246,17 @@ mix blood_nif.checksum MyApp.Stats --input artifacts
 ```
 
 Upload the libraries and add `checksum-*.term` to your package's `:files`.
-Users then need neither Blood nor clang. A library that does not match its
+Users then need neither Blood nor Clang. A library that does not match its
 checksum stops the build. A platform you did not publish builds from source,
 as do versions ending in `-dev`.
 
 Libraries target macOS 15.0 unless `MACOSX_DEPLOYMENT_TARGET` says otherwise.
-On Linux set `BLOOD_CPU=generic`, and build on the oldest glibc you support:
-libraries built on Debian 13 need glibc 2.34.
+On Linux set `BLOOD_CPU=generic` and build on the oldest glibc you support.
+Check the versioned imports of each build before distributing it.
 
 ## Writing the C yourself
 
-With `shim: "shim.c"`, clang links your C file against Blood's archive and
+With `shim: "shim.c"`, Clang links your C file against Blood's archive and
 generated header. You register the functions and write the Elixir stubs.
 See `test/native/hello`.
 
@@ -251,6 +264,7 @@ See `test/native/hello`.
 
 ```sh
 mix test
+MIX_ENV=prod mix run --no-start ci/no-clang.exs  # cold build with libLLVM
 sh test/smoke/smoke.sh   # the hand-written shim from plain Erlang
 sh test/asan/asan.sh     # the suite under AddressSanitizer
 sh test/asan/leaks.sh    # leaks, on Linux, after asan.sh

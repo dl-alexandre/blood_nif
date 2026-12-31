@@ -15,8 +15,16 @@
 4. Blood produces a static library. The system linker exports only `nif_init`
    and leaves the `enif_*` imports to the running BEAM. Linux uses ELF symbol
    binding at load with `-z now`. macOS uses a bundle with dynamic lookup.
-5. Only `shim:` builds request a C header and invoke clang to link the user's
+5. Only `shim:` builds request a C header and invoke Clang to link the user's
    own registration and callbacks. The user supplies the Elixir stubs.
+
+Blood's [static library backend](https://github.com/anomalyco/blood/blob/v0.0.29/compiler/emit/cc_digest.blood)
+can compile LLVM IR in process using libLLVM. The build stamp includes the
+backend and library overrides. The cold build in `ci/no-clang.exs` uses a
+fresh workspace and a search path containing only Blood, archive tools, the
+linker and, on macOS, `xcrun`. This excludes versioned Clang drivers as well
+as `clang`. The import test checks the linked library with `nm`. The
+prebuilt consumer test runs without a compiler.
 
 ## Registration and lifetime
 

@@ -42,6 +42,14 @@ jobs:
           echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
       - run: mix compile --warnings-as-errors
       - run: mix test
+      - name: Build and load a generated NIF without Clang on PATH
+        if: matrix.os == 'ubuntu-24.04' && matrix.otp == '29'
+        env: { MIX_ENV: prod }
+        run: |
+          # Ubuntu ships libLLVM under several versioned sonames.
+          lib=$(dpkg-query -L libllvm18 | awk '/\/libLLVM[^/]*\.so(\.|$)/ {print; exit}')
+          test -f "$lib"
+          BLOOD_LIBLLVM="$lib" mix run --no-start ci/no-clang.exs
       - run: sh ci/strict-c.sh
       - run: sh test/smoke/smoke.sh
       - run: sh test/consumer.sh

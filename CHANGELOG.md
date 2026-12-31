@@ -5,8 +5,9 @@
 - Require Blood 0.0.29 for source builds. The new compiler uses a separate
   build store. Rebuild any native libraries compiled with 0.0.22.
 - Generate `nif_init`, registration and term adapters in Blood. The system
-  linker leaves `enif_*` imports for the host BEAM. Hand-written `shim:`
-  builds still use clang and the OTP headers.
+  linker leaves `enif_*` imports for the host BEAM. With libLLVM installed
+  the generated build needs no Clang or OTP headers. Hand-written `shim:`
+  builds still use both.
 - Add `nif.Iodata` arguments, checked `nif.SubBinary` results, local pids,
   opaque term pass-through and existing-atom results. Dynamic names never
   add atoms to the VM.
