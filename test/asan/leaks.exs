@@ -14,6 +14,12 @@ work = fn
     }
 
     ^scene = Kitchen.shift(scene, 0)
+    <<0, 255>> = Kitchen.flatten([[0], <<255>>])
+    <<0>> = Kitchen.part("a\0b", 1, 1)
+    pid = self()
+    ^pid = Kitchen.local(pid)
+    ^scene = Kitchen.choose(nil, scene, false)
+    :ok = Kitchen.existing("ok")
     [] = Kitchen.sum([]) |> List.wrap() |> Enum.reject(&(&1 == 0))
     _ = Kitchen.doubled(Enum.to_list(1..5000))
     _ = Kitchen.id_index(%{"a" => [1, 2], "b" => []})
@@ -25,7 +31,14 @@ work = fn
     counter = Vault.counter()
     for key <- ~w(a b c), do: Vault.hit(counter, key)
 
-    for bad <- [fn -> Kitchen.greet(<<255>>) end, fn -> Kitchen.shift(%{scene | blob: 1}, 0) end] do
+    for bad <- [
+          fn -> Kitchen.greet(<<255>>) end,
+          fn -> Kitchen.shift(%{scene | blob: 1}, 0) end,
+          fn -> Kitchen.part("a", 1, 1) end,
+          fn -> Kitchen.flatten([1 | 2]) end,
+          fn -> Kitchen.existing("missing\0atom") end,
+          fn -> Kitchen.local(:pid) end
+        ] do
       try do
         bad.()
       rescue

@@ -8,7 +8,8 @@ defmodule BloodNif.Descriptor do
   defstruct functions: [], structs: %{}, enums: %{}, resources: []
 
   @integers ~w(u8 u16 u32 u64 i8 i16 i32 i64)a
-  @scalars ~w(unit bool f32 f64 str bytes binary)a ++ @integers
+  @host_types ~w(iodata sub_binary local_pid term existing_atom)a
+  @scalars ~w(unit bool f32 f64 str bytes binary)a ++ @integers ++ @host_types
   @names Map.new(@scalars, &{Atom.to_string(&1), &1})
   # bind.Pack implements pairs and triples, and the wrapper accepts up to 32 arguments.
   @max_items 32
@@ -183,6 +184,9 @@ defmodule BloodNif.Descriptor do
       with {:error, reason} <- check(d, f.result, :output, []), do: refuse.("its result", reason)
     end
 
+    if f.result in [:sub_binary, :term, :local_pid] and source_indices(f) == [],
+      do: refuse.("its result", "has no compatible source argument")
+
     for path <- f.fails do
       with {:error, reason} <- check(d, {:ref, path}, :failure, []),
            do: refuse.("failure `#{path}`", reason)
@@ -192,11 +196,29 @@ defmodule BloodNif.Descriptor do
   def resource?(d, {:ref, path}), do: path in d.resources
   def resource?(_, _), do: false
 
+  # Only these inputs may be selected by the result. Never index untrusted
+  # argv with a word supplied by the user's function.
+  def source_indices(f) do
+    for {p, i} <- Enum.with_index(f.params),
+        (f.result == :sub_binary and p.type in [:str, :bytes, :binary]) or
+          (f.result in [:term, :local_pid] and p.type == f.result),
+        do: i
+  end
+
   defp check(_, {:bad, reason}, _, _), do: {:error, "has an unsupported type (#{reason})"}
   defp check(_, :unit, _, _), do: {:error, "holds `()`, which has no term"}
   defp check(_, {:slice, _}, :output, _), do: {:error, "is a borrowed slice: return a Vec"}
   defp check(_, {:slice, _}, _, [_ | _]), do: {:error, "holds a borrowed slice: use a Vec"}
   defp check(_, :bytes, _, [_ | _]), do: {:error, "holds a borrowed slice: use Vec<u8>"}
+
+  defp check(_, t, _, [_ | _]) when t in @host_types,
+    do: {:error, "can only use #{t} at the top level"}
+
+  defp check(_, :iodata, :output, _), do: {:error, "can only use iodata as an argument"}
+
+  defp check(_, t, :input, _) when t in [:existing_atom, :sub_binary],
+    do: {:error, "can only use #{t} as a return value"}
+
   defp check(_, type, _, _) when is_atom(type), do: :ok
 
   defp check(d, {kind, inner}, flow, stack) when kind in [:vec, :slice],

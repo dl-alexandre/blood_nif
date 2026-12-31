@@ -56,4 +56,17 @@ defmodule BloodNif.DescriptorTest do
   test "refuses two functions with one name and arity" do
     assert refused("fn\ta.f\tf\tcpu\tunit\nfn\tb.f\tf\tcpu\tunit\n") =~ "a.f, b.f"
   end
+
+  test "host values must have a matching direction and cannot escape into containers" do
+    for t <- ~w(term local_pid iodata sub_binary existing_atom) do
+      assert refused(param("vec(#{t})")) =~ "top level"
+      assert refused("fn\ta.f\tf\tcpu\toption(#{t})\n") =~ "top level"
+    end
+
+    for t <- ~w(sub_binary existing_atom), do: assert(refused(param(t)) =~ "return")
+    assert refused("fn\ta.f\tf\tcpu\tiodata\n") =~ "argument"
+
+    for t <- ~w(term local_pid sub_binary),
+        do: assert(refused("fn\ta.f\tf\tcpu\t#{t}\n") =~ "source")
+  end
 end

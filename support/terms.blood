@@ -20,6 +20,10 @@ extern service Beam {
     fn sint(env: u64, value: i64) -> u64 = "enif_make_long"
     fn float_term(env: u64, value: f64) -> u64 = "enif_make_double"
     fn inspect_binary(env: u64, term: u64, mut bin: Binary) -> i32 = "enif_inspect_binary"
+    fn inspect_iodata(env: u64, term: u64, mut bin: Binary) -> i32 = "enif_inspect_iolist_as_binary"
+    fn sub_binary(env: u64, term: u64, offset: u64, length: u64) -> u64 = "enif_make_sub_binary"
+    fn local_pid(env: u64, term: u64, mut pid: u64) -> i32 = "enif_get_local_pid"
+    fn existing(env: u64, name: [u8], mut term: u64, encoding: i32) -> i32 = "enif_make_existing_atom_len"
     fn new_binary(env: u64, size: u64, mut term: u64) -> u64 = "enif_make_new_binary"
     fn copy(dst: u64, src: [u8]) -> u64 = "memcpy"
     fn get_tuple(env: u64, term: u64, mut arity: i32, mut items: u64) -> i32 = "enif_get_tuple"
@@ -76,11 +80,22 @@ fn binary(env: u64, term: u64) -> Binary needs { Beam } fails { Problem } {
     b
 }
 
+fn iodata(env: u64, term: u64) -> Binary needs { Beam } fails { Problem } {
+    let b = Binary { size: 0, data: 0, internal: 0, spare1: 0, spare2: 0 }
+    if Beam.inspect_iodata(env, term, mut b) == 0 { fail Problem.Badarg }
+    b
+}
+
+fn check_pid(env: u64, term: u64) needs { Beam } fails { Problem } {
+    let pid = 0u64
+    if Beam.local_pid(env, term, mut pid) == 0 { fail Problem.Badarg }
+}
+
 @derive(Copy)
 enum Kind {
     Invalid, Unit, Bool, Byte, Unsigned(u64), Signed(i64, i64), F32, F64, Binary,
     Option(u32), List(u32), Map(u32, u32), Tuple(u64), Struct(u64), Enum(u64),
-    Result(u32, u32), Box(u64)
+    Result(u32, u32), Box(u64), Selection, Part, Atom
 }
 
 fn resource_index(id: u32) -> u64 {
@@ -223,10 +238,34 @@ fn map_entries(env: u64, term: u64) -> Vec<(u64, u64)> needs { Beam } fails { Pr
     pairs
 }
 
-fn result_term(env: u64, id: u32, data: [u8]) -> u64 needs { std.Unsafe, Beam, Loader, Calls } fails { Problem } {
+// Only matching top-level inputs contribute bits to mask. Even a constructed
+// selector cannot supply a raw term or read past the argument array.
+fn selected(argv: u64, mask: u64, index: u64) -> u64 needs { std.Unsafe } fails { Problem } {
+    if index >= 32 || (mask & (1u64 << index)) == 0 { fail Problem.Badarg }
+    std.ffi.Ptr.from_raw<u64>(argv).read_at(index)
+}
+
+fn result_term(env: u64, id: u32, data: [u8], argv: u64, mask: u64) -> u64 needs { std.Unsafe, Beam, Loader, Calls } fails { Problem } {
     try {
         let r = bind.reader_with_limit(data, data.len())?
-        let term = decode(env, id, data, mut r)?
+        let term = match kind(id) {
+            .Selection => selected(argv, mask, bind.Pack.unpack(data, mut r)?)?
+            .Part => {
+                let source = selected(argv, mask, bind.Pack.unpack(data, mut r)?)?
+                let offset: u64 = bind.Pack.unpack(data, mut r)?
+                let length: u64 = bind.Pack.unpack(data, mut r)?
+                let b = binary(env, source)?
+                if offset > b.size || length > b.size - offset { fail Problem.Badarg }
+                Beam.sub_binary(env, source, offset, length)
+            }
+            .Atom => {
+                let name: str = bind.Pack.unpack(data, mut r)?
+                let atom = 0u64
+                if name.len() > 1020 || Beam.existing(env, name, mut atom, 2) == 0 { fail Problem.Badarg }
+                atom
+            }
+            _ => decode(env, id, data, mut r)?
+        }
         bind.finished(data, r)?
         term
     } catch {
@@ -336,6 +375,6 @@ fn decode(env: u64, id: u32, data: [u8], mut r: bind.Reader) -> u64 needs { std.
             Beam.tuple(env, [tag, decode(env, inner, data, mut r)?], 2)
         }
         .Box(index) => make_resource(env, index, bind.Pack.unpack(data, mut r)?)?
-        .Invalid => fail Problem.MalformedResult
+        .Invalid | .Selection | .Part | .Atom => fail Problem.MalformedResult
     }
 }

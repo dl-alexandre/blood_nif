@@ -59,6 +59,92 @@ defmodule BloodNif.GeneratedTest do
     assert K.nothing() == :ok
   end
 
+  test "iodata accepts nesting, bytes, and binary tails but rejects malformed lists" do
+    for data <- [[], "", [[], []], <<0, 255>>, ["a", [0, ["b", 255]]], [1, [2] | <<3>>]] do
+      assert K.flatten(data) == IO.iodata_to_binary(data)
+    end
+
+    for bad <- [1, [1 | 2], [[1 | :tail]], [256], [-1], [1 <<< 64], [<<3::3>>], :bad] do
+      badarg(fn -> K.flatten(bad) end)
+    end
+  end
+
+  test "sub-binaries retain the selected input and reject invalid ranges before slicing" do
+    assert K.part("", 0, 0) == ""
+    assert K.part("a\0b", 1, 2) == <<0, ?b>>
+    assert K.part("abc", 3, 0) == ""
+    assert K.select_part("ab", "cd", 1) == "cd"
+    <<_::3, unaligned::binary-size(3), _::5>> = <<0::3, "a\0b", 0::5>>
+    assert K.part(unaligned, 1, 2) == <<0, ?b>>
+
+    input = :binary.copy("abcd", 16_384)
+    sub = K.part(input, 1, 1024)
+    assert sub == binary_part(input, 1, 1024)
+    assert :binary.referenced_byte_size(sub) == byte_size(input)
+
+    max = (1 <<< 64) - 1
+
+    for {pos, size} <- [
+          {0, 4},
+          {2, 2},
+          {4, 0},
+          {3, 1},
+          {-1, 1},
+          {0, -1},
+          {1, max},
+          {max, 2},
+          {0, max + 1}
+        ] do
+      badarg(fn -> K.part("abc", pos, size) end)
+    end
+
+    for i <- [2, 3, max], do: badarg(fn -> K.select_part("ab", "cd", i) end)
+    badarg(fn -> K.part([1], 0, 1) end)
+  end
+
+  test "local pids reject remote identifiers and non-pids" do
+    assert K.local(self()) === self()
+    node = "remote@invalid"
+    # NEW_PID_EXT for a different node. No distribution or network required.
+    remote =
+      :erlang.binary_to_term(<<131, 88, 119, byte_size(node), node::binary, 1::32, 0::32, 0::32>>)
+
+    assert node(remote) != node()
+    for bad <- [remote, make_ref(), :pid, [], <<>>, 1 <<< 64], do: badarg(fn -> K.local(bad) end)
+  end
+
+  test "opaque terms return only the selected argument, unchanged" do
+    for term <- [
+          make_ref(),
+          self(),
+          fn -> :ok end,
+          [1 | 2],
+          <<1::1>>,
+          "",
+          "a\0b",
+          1 <<< 100,
+          %{a: {:b, 2}}
+        ] do
+      assert K.choose(term, nil, true) === term
+      assert K.choose(:unused, term, false) === term
+    end
+
+    badarg(fn -> K.choose(:a, :b, 1) end)
+  end
+
+  test "existing atom lookup is length-aware UTF-8 and never interns a missing name" do
+    for atom <- [:"", :ok, :"a\0b", :café, :東京] do
+      assert K.existing(Atom.to_string(atom)) === atom
+    end
+
+    missing = "unknown_atom_#{System.unique_integer([:positive])}"
+
+    for name <- [missing, "ok\0" <> missing, String.duplicate("x", 256), <<255>>] do
+      badarg(fn -> K.existing(name) end)
+      badarg(fn -> String.to_existing_atom(name) end)
+    end
+  end
+
   test "lists, tuples, options and maps" do
     assert K.sum([]) == 0
     assert K.sum([1, -2, 3]) == 2
@@ -165,6 +251,11 @@ defmodule BloodNif.GeneratedTest do
     assert spec.(:count_byte, 2) == "count_byte(binary(), non_neg_integer()) :: non_neg_integer()"
     assert spec.(:check, 1) =~ ":divide_by_zero"
     assert spec.(:half, 1) == "half(non_neg_integer() | nil) :: non_neg_integer() | nil"
+    assert spec.(:flatten, 1) == "flatten(iodata()) :: binary()"
+    assert spec.(:part, 3) == "part(binary(), non_neg_integer(), non_neg_integer()) :: binary()"
+    assert spec.(:local, 1) == "local(pid()) :: pid()"
+    assert spec.(:choose, 3) == "choose(term(), term(), boolean()) :: term()"
+    assert spec.(:existing, 1) == "existing(String.t()) :: atom()"
   end
 
   test "random terms never do worse than raise" do

@@ -84,3 +84,27 @@ priv fn down(n: u64, move acc: u64) -> u64 {
 @derive(nif.Nif) pub fn deep(n: u64) -> u64 { down(n, move 1) }
 /// The budget runs out, and traps, long before the stack does.
 @derive(nif.Nif) @budget(max_steps: 20000) pub fn deep_guarded(n: u64) -> u64 { down(n, move 1) }
+
+@derive(nif.Nif)
+pub fn flatten(data: nif.Iodata) -> Vec<u8> { data.bytes.to_vec() }
+
+@derive(nif.Nif)
+pub fn part(data: [u8], offset: u64, length: u64) -> nif.SubBinary {
+    nif.SubBinary { argument: 0, offset, length }
+}
+
+@derive(nif.Nif)
+pub fn select_part(left: [u8], right: [u8], index: u64) -> nif.SubBinary {
+    nif.SubBinary { argument: index, offset: 0, length: 2 }
+}
+
+@derive(nif.Nif)
+pub fn local(pid: nif.LocalPid) -> nif.LocalPid { pid }
+
+@derive(nif.Nif)
+pub fn choose(left: nif.Term, right: nif.Term, first: bool) -> nif.Term {
+    if first { left } else { right }
+}
+
+@derive(nif.Nif)
+pub fn existing(name: str) -> nif.ExistingAtom { nif.ExistingAtom { name: name.clone() } }

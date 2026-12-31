@@ -54,6 +54,36 @@ defmodule BloodNif.ResourceTest do
     assert V.hit(c, "still usable") == 1
   end
 
+  test "a rejected argument leaves a mutable resource unchanged and unlocked" do
+    c = V.counter()
+    assert V.hit(c, "") == 1
+    assert_raise ArgumentError, fn -> V.hit(c, <<255>>) end
+    assert V.hit(c, "a\0b") == 1
+    assert V.hits(c) == %{"" => 1, "a\0b" => 1}
+    assert V.total(c) == 2
+  end
+
+  @tag :new_vm
+  test "the 65,537th live resource is refused without corrupting existing ones" do
+    # Start with a fresh slot table and keep every reference live until after the failure.
+    code = """
+    alias BloodNif.Vault
+    refs = for _ <- 1..65_536, do: Vault.counter()
+    try do
+      Vault.counter()
+      raise "expected the slot table to be full"
+    rescue
+      e in ErlangError -> {:blood_nif, :too_many_resources} = e.original
+    end
+    1 = Vault.hit(hd(refs), "still usable")
+    0 = Vault.total(List.last(refs))
+    IO.write(length(refs))
+    """
+
+    args = ["--erl", "+S 2:2", "-pa", Application.app_dir(:blood_nif, "ebin"), "-e", code]
+    assert {"65536", 0} = System.cmd("elixir", args, env: [{"ERL_FLAGS", nil}])
+  end
+
   test "a trap mid-update poisons that value and no other" do
     c = V.counter()
     other = V.counter()

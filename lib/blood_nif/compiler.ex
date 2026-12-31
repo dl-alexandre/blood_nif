@@ -113,6 +113,7 @@ defmodule BloodNif.Compiler do
         toolchain,
         @support_files,
         Codegen.module_info(:md5),
+        Descriptor.module_info(:md5),
         __MODULE__.module_info(:md5),
         config.module,
         config.shim,

@@ -10,6 +10,11 @@ defmodule BloodNif.Codegen do
   @exhausted "0xFFFFFF03u32"
 
   @scalar_kinds %{
+    iodata: "BINARY",
+    term: "SELECTION",
+    local_pid: "SELECTION",
+    sub_binary: "PART",
+    existing_atom: "ATOM",
     unit: "UNIT",
     bool: "BOOL",
     f32: "F32",
@@ -94,7 +99,7 @@ defmodule BloodNif.Codegen do
 
     direct =
       for p <- params,
-          p.mode != :packed,
+          p.mode in [:bytes, :ref, :iodata],
           do: ", d#{p.n}: #{if p.mode == :ref, do: "u64", else: "[u8]"}"
 
     unpack =
@@ -103,8 +108,11 @@ defmodule BloodNif.Codegen do
       end
 
     texts =
-      for p <- params, p.mode == :bytes, p.type != :bytes do
+      for p <- params, p.mode in [:bytes, :iodata, :term, :local_pid], p.type != :bytes do
         case p.type do
+          :term -> "        let p#{p.n} = nif.term_at(#{p.n}, args)\n"
+          :local_pid -> "        let p#{p.n} = nif.pid_at(#{p.n}, args)\n"
+          :iodata -> "        let p#{p.n} = nif.Iodata { bytes: d#{p.n} }\n"
           :str -> "        let p#{p.n}: str = std.text.from_utf8_slice(d#{p.n})?\n"
           :binary -> "        let p#{p.n}: Vec<u8> = d#{p.n}.to_vec()\n"
         end
@@ -122,11 +130,18 @@ defmodule BloodNif.Codegen do
           end
 
         case p.convention do
-          :mut -> "mut #{name}, "
+          :mut ->
+            "mut #{name}, "
+
           # A closure may only lend what it captured.
-          :move when refs != [] and p.type != :bytes -> "move #{name}.clone(), "
-          :move -> "move #{name}, "
-          :read -> "#{name}, "
+          :move when refs != [] and p.type not in [:bytes, :term, :local_pid, :iodata] ->
+            "move #{name}.clone(), "
+
+          :move ->
+            "move #{name}, "
+
+          :read ->
+            "#{name}, "
         end
       end)
 
@@ -227,6 +242,18 @@ defmodule BloodNif.Codegen do
         type == :bytes ->
           ["let value = #{call}", "bind.Pack.pack(value.to_vec(), mut out)", "0u32"]
 
+        type in [:term, :local_pid, :sub_binary, :existing_atom] ->
+          fields =
+            case type do
+              :term -> ["nif.term_index(value)"]
+              :local_pid -> ["nif.pid_index(value)"]
+              :sub_binary -> ["value.argument", "value.offset", "value.length"]
+              :existing_atom -> ["value.name"]
+            end
+
+          ["let value = #{call}"] ++
+            Enum.map(fields, &"bind.Pack.pack(#{&1}, mut out)") ++ ["0u32"]
+
         true ->
           ["let value = #{call}", "bind.Pack.pack(value, mut out)", "0u32"]
       end
@@ -237,6 +264,7 @@ defmodule BloodNif.Codegen do
   defp mode(d, p) do
     cond do
       resource?(d, p.type) -> :ref
+      p.type in [:iodata, :term, :local_pid] -> p.type
       p.type in [:str, :bytes, :binary] -> :bytes
       true -> :packed
     end
@@ -248,6 +276,9 @@ defmodule BloodNif.Codegen do
   defp blood_type(:unit), do: "()"
   defp blood_type(:bytes), do: "[u8]"
   defp blood_type(:binary), do: "Vec<u8>"
+  defp blood_type(:term), do: "nif.Term"
+  defp blood_type(:local_pid), do: "nif.LocalPid"
+  defp blood_type(:iodata), do: "nif.Iodata"
   defp blood_type(t) when is_atom(t), do: Atom.to_string(t)
   defp blood_type({:option, t}), do: "Option<#{blood_type(t)}>"
   defp blood_type({:vec, t}), do: "Vec<#{blood_type(t)}>"
@@ -259,17 +290,23 @@ defmodule BloodNif.Codegen do
   # The callback registered with BEAM invokes the user's function through a
   # second exported ABI boundary. A Blood trap returns there with a sentinel.
   defp callback({{f, params, result, fails}, i}) do
+    mask =
+      Enum.reduce(BloodNif.Descriptor.source_indices(f), 0, &Bitwise.bor(&2, Bitwise.bsl(1, &1)))
+
     args =
       for {{mode, id}, n} <- Enum.with_index(params) do
         case mode do
           :packed -> "encode(env, argv.read_at(#{n}), #{id}, mut packed)?"
           :bytes -> "let b#{n} = binary(env, argv.read_at(#{n}))?"
+          :iodata -> "let b#{n} = iodata(env, argv.read_at(#{n}))?"
+          :term -> ""
+          :local_pid -> "check_pid(env, argv.read_at(#{n}))?"
           :ref -> "let d#{n} = borrow(env, argv.read_at(#{n}), resource_index(#{id}), mut refs)?"
         end
       end
 
     direct =
-      for {{mode, _}, n} <- Enum.with_index(params), mode != :packed do
+      for {{mode, _}, n} <- Enum.with_index(params), mode in [:bytes, :ref, :iodata] do
         if mode == :ref, do: ", d#{n}", else: ", b#{n}.data, b#{n}.size"
       end
 
@@ -306,7 +343,7 @@ defmodule BloodNif.Codegen do
             #{@exhausted} => fail Problem.Exhausted
             _ => fail Problem.MalformedResult
         }
-        let term = result_term(env, id, data)?
+        let term = result_term(env, id, data, argv, #{mask})?
         if status != 0 { return Beam.tuple(env, [Beam.atom(env, c"error"), term], 2) }
         #{if fails != [] and f.result != :unit, do: ~s|Beam.tuple(env, [Beam.atom(env, c"ok"), term], 2)|, else: "term"}
     }
@@ -315,7 +352,7 @@ defmodule BloodNif.Codegen do
 
   defp declarations({{_f, params, _, _}, i}) do
     direct =
-      for {{mode, _}, n} <- Enum.with_index(params), mode != :packed do
+      for {{mode, _}, n} <- Enum.with_index(params), mode in [:bytes, :ref, :iodata] do
         if mode == :ref, do: ", d#{n}: u64", else: ", ptr#{n}: u64, size#{n}: u64"
       end
 
@@ -505,6 +542,11 @@ defmodule BloodNif.Codegen do
   end
 
   defp spec(_, :unit), do: :ok
+  defp spec(_, :term), do: quote(do: term())
+  defp spec(_, :local_pid), do: quote(do: pid())
+  defp spec(_, :iodata), do: quote(do: iodata())
+  defp spec(_, :sub_binary), do: quote(do: binary())
+  defp spec(_, :existing_atom), do: quote(do: atom())
   defp spec(_, :bool), do: quote(do: boolean())
   defp spec(_, t) when t in [:f32, :f64], do: quote(do: float())
   defp spec(_, :str), do: quote(do: String.t())
