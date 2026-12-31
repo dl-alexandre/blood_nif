@@ -5,18 +5,18 @@ Write NIFs in [Blood](https://blood-lang.org/) and call them from Elixir.
 **Experimental.** Blood is pre-alpha and promises no compatibility before 1.0.
 A NIF shares memory with the VM, so a faulty one can crash every process in it.
 
-You need Blood 0.0.22 and clang on `PATH`, and an OTP installation with
+You need Blood 0.0.29 and clang on `PATH`, and an OTP installation with
 `erl_nif.h`. Any other Blood version stops the build, because the format shared
 with it may have changed. Set `BLOOD_NIF_UNTESTED_BLOOD=1` to try one anyway,
 and run your tests.
 
-| Platform | The test suite has run on |
+| Platform | Blood 0.0.29 validation |
 |---|---|
-| macOS arm64 | OTP 27, 28 and 29, Elixir 1.19 and 1.20 |
-| Linux arm64, glibc | Debian 13, OTP 27, Elixir 1.18. Ubuntu 24.04, OTP 28, Elixir 1.20 |
-| Linux arm64, musl | Alpine 3.25, OTP 28, Elixir 1.20. Blood needs `gcompat` there |
-| Linux x86-64, glibc | Ubuntu 24.04, OTP 27 and 29, Elixir 1.18 and 1.20 |
-| Linux x86-64, musl | Alpine 3.25, OTP 28, Elixir 1.20, also with `gcompat` |
+| macOS arm64 | not yet rerun on 0.0.29 |
+| Linux arm64, glibc | not yet rerun on 0.0.29 |
+| Linux arm64, musl | not yet rerun on 0.0.29 |
+| Linux x86-64, glibc | not yet rerun on 0.0.29 |
+| Linux x86-64, musl | not yet rerun on 0.0.29 |
 
 Windows is not supported.
 
@@ -30,8 +30,8 @@ def deps do
 end
 ```
 
-Then install Blood 0.0.22 from its
-[releases](https://github.com/anomalyco/blood/releases/tag/v0.0.22) and put
+Then install Blood 0.0.29 from its
+[releases](https://github.com/anomalyco/blood/releases/tag/v0.0.29) and put
 `blood` on `PATH`. The [changelog](CHANGELOG.md) lists what changed in each
 version.
 

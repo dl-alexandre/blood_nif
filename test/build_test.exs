@@ -79,7 +79,8 @@ defmodule BloodNif.BuildTest do
   end
 
   test "an untested Blood is refused unless allowed" do
-    assert Compiler.version_status("0.0.22", nil) == :tested
+    assert Compiler.version_status("0.0.29", nil) == :tested
+    assert {:refused, _} = Compiler.version_status("0.0.22", nil)
     assert {:refused, message} = Compiler.version_status("0.0.23", nil)
     assert message =~ "found 0.0.23"
     assert message =~ "BLOOD_NIF_UNTESTED_BLOOD=1"

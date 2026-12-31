@@ -10,7 +10,7 @@ defmodule BloodNif.Compiler do
   # Embedded, so a dependency needs nothing but its compiled modules.
   @support_files Map.new(@sources, &{&1, File.read!(Path.join(@support, &1))})
 
-  @tested_blood ["0.0.22"]
+  @tested_blood ["0.0.29"]
 
   # Mismatches against Blood's header are errors. Other warnings are not, since a newer
   # clang may add some and break a user's build.
@@ -135,7 +135,8 @@ defmodule BloodNif.Compiler do
       do: Mix.raise("no package.blood in #{config.path}")
 
     package = package_name!(config.path)
-    root = Path.join(config.stage, "workspace")
+    # Blood stores are incompatible across compiler vintages.
+    root = Path.join(config.stage, "workspace-#{List.last(@tested_blood)}")
 
     write!(
       root,
@@ -202,7 +203,7 @@ defmodule BloodNif.Compiler do
     check_version!(config.path)
     header = Path.join(config.stage, "#{config.crate}.h")
     archive = Path.join(config.stage, "lib#{config.crate}.a")
-    db = Path.join(config.stage, "db")
+    db = Path.join(config.stage, "db-#{List.last(@tested_blood)}")
 
     blood!(
       config,
