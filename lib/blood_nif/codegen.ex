@@ -294,16 +294,25 @@ defmodule BloodNif.Codegen do
       Enum.reduce(BloodNif.Descriptor.source_indices(f), 0, &Bitwise.bor(&2, Bitwise.bsl(1, &1)))
 
     args =
-      for {{mode, id}, n} <- Enum.with_index(params) do
+      for {{mode, id}, n} <- Enum.with_index(params), mode != :iodata do
         case mode do
           :packed -> "encode(env, argv.read_at(#{n}), #{id}, mut packed)?"
           :bytes -> "let b#{n} = binary(env, argv.read_at(#{n}))?"
-          :iodata -> "let b#{n} = iodata(env, argv.read_at(#{n}))?"
           :term -> ""
           :local_pid -> "check_pid(env, argv.read_at(#{n}))?"
           :ref -> "let d#{n} = borrow(env, argv.read_at(#{n}), resource_index(#{id}), mut refs)?"
         end
       end
+
+    lists =
+      for {{:iodata, _}, n} <- Enum.with_index(params) do
+        "let b#{n} = iodata(env, argv.read_at(#{n}), mut remaining)?"
+      end
+
+    args =
+      if lists == [],
+        do: args,
+        else: args ++ ["let remaining = bind.MAX_PACK_BYTES - packed.len()" | lists]
 
     direct =
       for {{mode, _}, n} <- Enum.with_index(params), mode in [:bytes, :ref, :iodata] do

@@ -41,8 +41,9 @@ because `dlopen` can return an already mapped image for a known path.
 
 The outer callback checks arity, validates arguments and locks resources.
 Top-level binaries and strings enter the inner export as borrowed byte
-slices. The VM flattens iodata as needed. Other ordinary arguments share a
-16 MiB `bind.Pack` buffer. Encoding and decoding recurse only through the
+slices. Before the VM flattens iodata, an iterative walk checks proper list
+tails and counts the bytes against the same 16 MiB budget as the other
+arguments in the `bind.Pack` buffer. Encoding and decoding recurse only through the
 finite type description. Lists are walked iteratively. Map keys are sorted
 before packing. Lengths, tags, numeric ranges and trailing bytes are checked.
 

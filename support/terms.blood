@@ -20,6 +20,9 @@ extern service Beam {
     fn sint(env: u64, value: i64) -> u64 = "enif_make_long"
     fn float_term(env: u64, value: f64) -> u64 = "enif_make_double"
     fn inspect_binary(env: u64, term: u64, mut bin: Binary) -> i32 = "enif_inspect_binary"
+    fn is_binary(env: u64, term: u64) -> i32 = "enif_is_binary"
+    fn is_list(env: u64, term: u64) -> i32 = "enif_is_list"
+    fn empty(env: u64, term: u64) -> i32 = "enif_is_empty_list"
     fn inspect_iodata(env: u64, term: u64, mut bin: Binary) -> i32 = "enif_inspect_iolist_as_binary"
     fn sub_binary(env: u64, term: u64, offset: u64, length: u64) -> u64 = "enif_make_sub_binary"
     fn local_pid(env: u64, term: u64, mut pid: u64) -> i32 = "enif_get_local_pid"
@@ -80,9 +83,31 @@ fn binary(env: u64, term: u64) -> Binary needs { Beam } fails { Problem } {
     b
 }
 
-fn iodata(env: u64, term: u64) -> Binary needs { Beam } fails { Problem } {
+// Inspect list structure before asking BEAM to allocate a flattened binary.
+// Save only pending tails, so deeply nested input never recurses on a scheduler.
+fn iodata(env: u64, term: u64, mut remaining: u64) -> Binary needs { Beam } fails { Problem } {
+    if Beam.is_binary(env, term) != 0 { return binary(env, term)? }
+    let tails: Vec<u64> = [term]
+    let start = remaining
+    while tails.len() > 0 {
+        let rest = tails.pop() ?? fail Problem.Badarg
+        while Beam.empty(env, rest) == 0 {
+            let head = 0u64
+            let tail = 0u64
+            if Beam.cell(env, rest, mut head, mut tail) == 0 { fail Problem.Badarg }
+            if Beam.is_list(env, head) != 0 {
+                if Beam.empty(env, tail) == 0 { tails.push(tail) }
+                rest = head
+            } else {
+                let size = if Beam.is_binary(env, head) != 0 { binary(env, head)?.size } else { 1u64 }
+                if size > remaining { fail Problem.Badarg }
+                remaining -= size
+                rest = tail
+            }
+        }
+    }
     let b = Binary { size: 0, data: 0, internal: 0, spare1: 0, spare2: 0 }
-    if Beam.inspect_iodata(env, term, mut b) == 0 { fail Problem.Badarg }
+    if Beam.inspect_iodata(env, term, mut b) == 0 || b.size != start - remaining { fail Problem.Badarg }
     b
 }
 

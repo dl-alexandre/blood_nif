@@ -59,12 +59,25 @@ defmodule BloodNif.GeneratedTest do
     assert K.nothing() == :ok
   end
 
-  test "iodata accepts nesting, bytes, and binary tails but rejects malformed lists" do
-    for data <- [[], "", [[], []], <<0, 255>>, ["a", [0, ["b", 255]]], [1, [2] | <<3>>]] do
+  test "iodata accepts nested bytes and binaries but rejects improper lists" do
+    for data <- [[], "", [[], []], <<0, 255>>, ["a", [0, ["b", 255]]], [1, [2], <<3>>]] do
       assert K.flatten(data) == IO.iodata_to_binary(data)
     end
 
-    for bad <- [1, [1 | 2], [[1 | :tail]], [256], [-1], [1 <<< 64], [<<3::3>>], :bad] do
+    assert K.flatten(Enum.reduce(1..10_000, [0], fn _, x -> [x] end)) == <<0>>
+
+    for bad <- [
+          1,
+          [1 | 2],
+          [[1 | :tail]],
+          [1 | <<2>>],
+          [[1 | ""]],
+          [256],
+          [-1],
+          [1 <<< 64],
+          [<<3::3>>],
+          :bad
+        ] do
       badarg(fn -> K.flatten(bad) end)
     end
   end
@@ -100,6 +113,17 @@ defmodule BloodNif.GeneratedTest do
 
     for i <- [2, 3, max], do: badarg(fn -> K.select_part("ab", "cd", i) end)
     badarg(fn -> K.part([1], 0, 1) end)
+  end
+
+  test "list-backed iodata shares the packed input limit while binary inputs stay borrowed" do
+    half = :binary.copy(<<0>>, 8 * 1024 * 1024)
+    assert K.combined_size(half, half, 1) == 16 * 1024 * 1024 + 1
+
+    assert K.combined_size([half], [binary_part(half, 1, byte_size(half) - 1)], 1) ==
+             16 * 1024 * 1024
+
+    badarg(fn -> K.combined_size([half], [half], 1) end)
+    badarg(fn -> K.combined_size([half, half, 0], [], 0) end)
   end
 
   test "local pids reject remote identifiers and non-pids" do

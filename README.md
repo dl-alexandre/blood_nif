@@ -146,9 +146,10 @@ pub fn existing(name: str) -> nif.ExistingAtom {
 }
 ```
 
-- Iodata follows Erlang rules. A binary, nested lists of bytes and binaries,
-  and a binary tail are valid. Invalid bytes, non-binary bitstrings and
-  improper tails such as `[1 | 2]` raise `ArgumentError`. Flattening may allocate.
+- Pass a binary or nested proper lists of bytes and binaries as iodata.
+  Invalid bytes, non-binary bitstrings and improper lists raise `ArgumentError`.
+  This includes binary tails, so write `[1, <<2>>]` in place of `[1 | <<2>>]`.
+  Flattened list bytes count toward the shared 16 MiB input limit.
 - `argument` counts from zero across the whole signature. It must select a
   `[u8]`, `Vec<u8>` or `str` input. Offsets and lengths count bytes. A
   zero-length slice at the end is valid. An invalid source or range raises

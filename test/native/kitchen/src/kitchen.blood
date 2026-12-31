@@ -89,6 +89,11 @@ priv fn down(n: u64, move acc: u64) -> u64 {
 pub fn flatten(data: nif.Iodata) -> Vec<u8> { data.bytes.to_vec() }
 
 @derive(nif.Nif)
+pub fn combined_size(a: nif.Iodata, b: nif.Iodata, extra: u8) -> u64 {
+    a.bytes.len() + b.bytes.len() + extra.to_u64()
+}
+
+@derive(nif.Nif)
 pub fn part(data: [u8], offset: u64, length: u64) -> nif.SubBinary {
     nif.SubBinary { argument: 0, offset, length }
 }
