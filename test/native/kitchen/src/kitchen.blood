@@ -88,6 +88,14 @@ priv fn down(n: u64, move acc: u64) -> u64 {
 @derive(nif.Nif)
 pub fn flatten(data: nif.Iodata) -> Vec<u8> { data.bytes.to_vec() }
 
+pub enum PrefixError { TooShort }
+
+@derive(nif.Nif)
+pub fn drop_prefix(data: nif.Iodata, n: u64) -> [u8] fails { PrefixError } {
+    if n > data.bytes.len() { fail PrefixError.TooShort }
+    data.bytes[n..data.bytes.len()]
+}
+
 @derive(nif.Nif)
 pub fn combined_size(a: nif.Iodata, b: nif.Iodata, extra: u8) -> u64 {
     a.bytes.len() + b.bytes.len() + extra.to_u64()

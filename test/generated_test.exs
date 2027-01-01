@@ -82,6 +82,22 @@ defmodule BloodNif.GeneratedTest do
     end
   end
 
+  test "a borrowed byte result survives the call that packed it" do
+    assert K.drop_prefix([], 0) == {:ok, ""}
+    assert K.drop_prefix([1, [0, 255]], 3) == {:ok, ""}
+    assert K.drop_prefix("x", 2) == {:error, :too_short}
+    assert K.drop_prefix("x", (1 <<< 64) - 1) == {:error, :too_short}
+    badarg(fn -> K.drop_prefix([1 | <<2>>], 1) end)
+    badarg(fn -> K.drop_prefix("x", -1) end)
+
+    # The flattened input and the codec buffers all expire at the end of
+    # their call. Keep the first result across a second large allocation.
+    body = :binary.copy(<<0, 255, 1>>, 8192)
+    {:ok, first} = K.drop_prefix(["header", [0, body]], 7)
+    assert K.drop_prefix(<<0, body::binary>>, 2) == {:ok, K.tail(body)}
+    assert first == body
+  end
+
   test "sub-binaries retain the selected input and reject invalid ranges before slicing" do
     assert K.part("", 0, 0) == ""
     assert K.part("a\0b", 1, 2) == <<0, ?b>>

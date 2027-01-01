@@ -15,6 +15,8 @@ work = fn
 
     ^scene = Kitchen.shift(scene, 0)
     <<0, 255>> = Kitchen.flatten([[0], <<255>>])
+    {:ok, <<0, 255>>} = Kitchen.drop_prefix([[1, 0], <<255>>], 1)
+    {:error, :too_short} = Kitchen.drop_prefix([], 1)
     <<0>> = Kitchen.part("a\0b", 1, 1)
     pid = self()
     ^pid = Kitchen.local(pid)
