@@ -16,8 +16,8 @@ set `BLOOD_LIBLLVM` to its absolute path. If you have pinned a C compiler,
 select `libllvm` with `BLOOD_RELEASE_CC`. Without the library Blood falls
 back to Clang.
 
-**Clang requirements.** On Linux and macOS arm64, the Clang backend requires
-Clang 18+ or Apple Clang 17+. On x86-64 it requires Clang 16+.
+For **arm64** builds on Linux or macOS that use Clang, install
+**Clang 18+ or Apple Clang 17+**. On x86-64 the minimum is Clang 16+.
 Blood [warns about a compiler bug](https://github.com/anomalyco/blood/blob/v0.0.30/compiler/drive_core/toolchain/link_toolchain.blood#L682-L694)
 in upstream Clang 23.1.0 through 23.1.6. For LLVM 23 builds use 23.1.8 or newer.
 
@@ -33,13 +33,13 @@ The compiler version is checked because the derive and packing formats can
 change. To try another version, set `BLOOD_NIF_UNTESTED_BLOOD=1` and run your
 tests. Rebuild native dependencies when upgrading from 0.1.0.
 
-| Platform | Blood 0.0.30 validation |
-|---|---|
-| macOS arm64 | not yet rerun on 0.0.30 |
-| Linux arm64, glibc | not yet rerun on 0.0.30 |
-| Linux arm64, musl | not yet rerun on 0.0.30 |
-| Linux x86-64, glibc | not yet rerun on 0.0.30 |
-| Linux x86-64, musl | not yet rerun on 0.0.30 |
+| Platform | Mix suite on Blood 0.0.30 | Cold build with libLLVM |
+|---|---|---|
+| macOS arm64 | Passed on OTP 29.1.2, Elixir 1.20.5, Apple Clang 21 | Passed with Clang off the search path |
+| Linux arm64, glibc | not yet rerun on 0.0.30 | — |
+| Linux arm64, musl | not yet rerun on 0.0.30 | — |
+| Linux x86-64, glibc | Passed on glibc 2.44, OTP 29.2.1, Elixir 1.20.5 | Passed on Ubuntu 24.04.5 with LLVM 18.1.3 and no Clang installed |
+| Linux x86-64, musl | Passed on Alpine 3.25.1, OTP 28.5.0.10, Elixir 1.20.5 | Passed with LLVM 22.1.8 before installing Clang |
 
 Windows is not supported.
 
@@ -115,7 +115,7 @@ check` run directly in your package cannot find it: use `mix compile`.
 | `f32`, `f64` | float. Integers are refused |
 | `bool` | `true`, `false` |
 | `str` | UTF-8 binary |
-| `[u8]`, `Vec<u8>` | binary. `[u8]` is borrowed without a copy |
+| `[u8]`, `Vec<u8>` | binary. A `[u8]` argument is borrowed for the call. A returned slice is copied |
 | `nif.Iodata` | `iodata()` argument. Read the flattened bytes through `.bytes` |
 | `nif.SubBinary` | binary result that shares its source where the VM allows |
 | `nif.LocalPid` | local pid, checked on input |
@@ -139,6 +139,12 @@ services, stops the build with the function and parameter named.
 ### Working with BEAM values
 
 The five `nif.` types in the table go at the top level of a signature.
+
+Finish using a borrow of a local's inline storage before reassigning that
+local, even in another argument to the same call. Blood 0.0.30 rejects a
+`view buf<T>` that escapes a lent local. If you build a result in a local
+buffer, return owned bytes. To share part of a binary supplied by the
+caller, return a `nif.SubBinary`.
 
 ```blood
 @derive(nif.Nif)
