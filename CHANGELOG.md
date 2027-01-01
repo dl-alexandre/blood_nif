@@ -2,8 +2,9 @@
 
 ## 0.2.0 (unreleased)
 
-- Require Blood 0.0.29 for source builds. The new compiler uses a separate
-  build store. Rebuild any native libraries compiled with 0.0.22.
+- Require Blood 0.0.30 for source builds. Rebuild native libraries made
+  with earlier compilers. Each supported compiler uses a separate build
+  store. On arm64 the Clang backend requires Clang 18+ or Apple Clang 17+.
 - Generate `nif_init`, registration and term adapters in Blood. The system
   linker leaves `enif_*` imports for the host BEAM. With libLLVM installed
   the generated build needs no Clang or OTP headers. Hand-written `shim:`

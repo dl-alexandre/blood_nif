@@ -18,7 +18,7 @@
 5. Only `shim:` builds request a C header and invoke Clang to link the user's
    own registration and callbacks. The user supplies the Elixir stubs.
 
-Blood's [static library backend](https://github.com/anomalyco/blood/blob/v0.0.29/compiler/emit/cc_digest.blood)
+Blood's [static library backend](https://github.com/anomalyco/blood/blob/v0.0.30/compiler/emit/cc_digest.blood)
 can compile LLVM IR in process using libLLVM. The build stamp includes the
 backend and library overrides. The cold build in `ci/no-clang.exs` uses a
 fresh workspace and a search path containing only Blood, archive tools, the
@@ -38,7 +38,7 @@ per `ErlNifFunc`. Linux uses a zeroed section and Darwin uses its native once
 initializer. `nif_init` checks the sizes and fills the table once per image.
 Callback addresses come from Blood's `@c_symbol`. Only addresses of static
 string literals outlive registration. No arena-allocated `CStr` is stored.
-See the [Blood 0.0.29 FFI guide](https://github.com/anomalyco/blood/blob/v0.0.29/docs/guide/ffi.md).
+See the [Blood 0.0.30 FFI guide](https://github.com/anomalyco/blood/blob/v0.0.30/docs/guide/ffi.md).
 
 Blood registers thread-exit hooks in each image. Scheduler threads outlive
 module purges, so registration pins the image. Upgrading to changed code keeps
@@ -51,9 +51,17 @@ The outer callback checks arity, validates arguments and locks resources.
 Top-level binaries and strings enter the inner export as borrowed byte
 slices. Before the VM flattens iodata, an iterative walk checks proper list
 tails and counts the bytes against the same 16 MiB budget as the other
-arguments in the `bind.Pack` buffer. Encoding and decoding recurse only through the
-finite type description. Lists are walked iteratively. Map keys are sorted
-before packing. Lengths, tags, numeric ranges and trailing bytes are checked.
+arguments in the `bind.Pack` buffer. Encoding and decoding recurse only
+through the finite type description. Lists are walked iteratively. Map keys
+are sorted before packing. Lengths, tags, numeric ranges and trailing bytes
+are checked.
+
+The generated wrappers finish writing each buffer before calling `view_of()`.
+The input view lasts only for the inner call and the output view only for
+result decoding. Neither buffer is rebound while borrowed. A returned
+`[u8]` is copied into an owned vector and packed before its borrow ends.
+For a zero-copy result, `nif.SubBinary` carries an argument number and byte
+range so the VM can slice the original binary.
 
 An opaque term or local pid travels through Blood as a borrowed selector.
 The raw term stays in the call's argument array. The adapter checks the

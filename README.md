@@ -5,16 +5,20 @@ Write NIFs in [Blood](https://blood-lang.org/) and call them from Elixir.
 **Experimental.** Blood is pre-alpha and promises no compatibility before 1.0.
 A NIF shares memory with the VM, so a faulty one can crash every process in it.
 
-Source builds use Elixir 1.18 or newer, 64-bit OTP 27 or newer, Blood 0.0.29
+Source builds use Elixir 1.18 or newer, 64-bit OTP 27 or newer, Blood 0.0.30
 and the system linker (`ld`). The generated loader is written in Blood. It
 resolves the NIF API in the running VM and needs no C shim or OTP headers.
 
 For a **source build without Clang**, install the LLVM shared library
 (`libLLVM`, version 18 or newer). Blood uses it in process for native static
-libraries. If Blood cannot [find the library](https://github.com/anomalyco/blood/blob/v0.0.29/compiler/emit/libllvm/locate.blood),
+libraries. If Blood cannot [find the library](https://github.com/anomalyco/blood/blob/v0.0.30/compiler/emit/libllvm/locate.blood),
 set `BLOOD_LIBLLVM` to its absolute path. If you have pinned a C compiler,
 select `libllvm` with `BLOOD_RELEASE_CC`. Without the library Blood falls
-back to Clang. Blood [warns about a compiler bug](https://github.com/anomalyco/blood/blob/v0.0.29/compiler/drive_core/toolchain/link_toolchain.blood#L677-L689)
+back to Clang.
+
+**Clang requirements.** On Linux and macOS arm64, the Clang backend requires
+Clang 18+ or Apple Clang 17+. On x86-64 it requires Clang 16+.
+Blood [warns about a compiler bug](https://github.com/anomalyco/blood/blob/v0.0.30/compiler/drive_core/toolchain/link_toolchain.blood#L682-L694)
 in upstream Clang 23.1.0 through 23.1.6. For LLVM 23 builds use 23.1.8 or newer.
 
 - Linux needs GNU binutils and the development files for your C library.
@@ -29,13 +33,13 @@ The compiler version is checked because the derive and packing formats can
 change. To try another version, set `BLOOD_NIF_UNTESTED_BLOOD=1` and run your
 tests. Rebuild native dependencies when upgrading from 0.1.0.
 
-| Platform | Blood 0.0.29 validation |
+| Platform | Blood 0.0.30 validation |
 |---|---|
-| macOS arm64 | OTP 29.1.2, Elixir 1.20.5 |
-| Linux arm64, glibc | not yet rerun on 0.0.29 |
-| Linux arm64, musl | not yet rerun on 0.0.29 |
-| Linux x86-64, glibc | glibc 2.44, OTP 29.2.1, Elixir 1.20.5 |
-| Linux x86-64, musl | Alpine 3.25.1, OTP 28.5.0.10, Elixir 1.20.5 |
+| macOS arm64 | not yet rerun on 0.0.30 |
+| Linux arm64, glibc | not yet rerun on 0.0.30 |
+| Linux arm64, musl | not yet rerun on 0.0.30 |
+| Linux x86-64, glibc | not yet rerun on 0.0.30 |
+| Linux x86-64, musl | not yet rerun on 0.0.30 |
 
 Windows is not supported.
 
@@ -49,8 +53,8 @@ def deps do
 end
 ```
 
-Then install Blood 0.0.29 from its
-[releases](https://github.com/anomalyco/blood/releases/tag/v0.0.29) and put
+Then install Blood 0.0.30 from its
+[releases](https://github.com/anomalyco/blood/releases/tag/v0.0.30) and put
 `blood` on `PATH`. The [changelog](CHANGELOG.md) lists what changed in each
 version.
 
@@ -225,7 +229,7 @@ reference is collected. Return a resource on its own, not inside another type.
   owned leaks.
 - After a hot upgrade to a changed library, old references raise
   `{:blood_nif, :stale_resource}`.
-- Blood has a 65,536-slot resource limit per library. Blood 0.0.29 reserves
+- Blood has a 65,536-slot resource limit per library. Blood reserves
   slot zero, leaving 65,535 usable slots in a fresh image. A full table raises
   `{:blood_nif, :too_many_resources}`.
 
