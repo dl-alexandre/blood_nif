@@ -10,7 +10,7 @@ defmodule BloodNif.Compiler do
   # Embedded, so a dependency needs nothing but its compiled modules.
   @support_files Map.new(@sources, &{&1, File.read!(Path.join(@support, &1))})
 
-  @tested_blood ["0.0.29"]
+  @tested_blood ["0.0.30"]
 
   # Mismatches against Blood's header are errors. Other warnings are not, since a newer
   # clang may add some and break a user's build.
